@@ -38,10 +38,11 @@ tasks:
     desc: Run Go unit tests and generate coverage and JUnit XML reports
     cmds:
       - mkdir -p reports
-      - go test -json -count=1 -coverprofile=reports/coverage.out ./internal/config ./internal/security ./internal/idempotency ./internal/telemetry ./internal/worker > reports/test-events.jsonl
       - |
-        python3 - <<'PY'
-        import json, pathlib, sys, xml.etree.ElementTree as ET
+        rc=0
+        go test -json -count=1 -coverprofile=reports/coverage.out ./internal/config ./internal/security ./internal/idempotency ./internal/telemetry ./internal/worker > reports/test-events.jsonl || rc=$?
+        TEST_RC="$rc" python3 - <<'PY'
+        import json, os, pathlib, sys, xml.etree.ElementTree as ET
         cov = pathlib.Path("reports/coverage.out")
         lines = cov.read_text().splitlines()[1:] if cov.exists() else []
         covered = sum(1 for l in lines if len(l.split()) == 3 and int(l.split()[2]) > 0)
@@ -55,20 +56,28 @@ tasks:
 
         tests = []
         failures = 0
-        for raw in pathlib.Path("reports/test-events.jsonl").read_text().splitlines():
-            ev = json.loads(raw)
-            if ev.get("Test") and ev.get("Action") in ("pass", "fail"):
-                tests.append(ev)
-                if ev["Action"] == "fail":
-                    failures += 1
+        events_path = pathlib.Path("reports/test-events.jsonl")
+        if events_path.exists():
+            for raw in events_path.read_text().splitlines():
+                if not raw.strip():
+                    continue
+                try:
+                    ev = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if ev.get("Test") and ev.get("Action") in ("pass", "fail"):
+                    tests.append(ev)
+                    if ev["Action"] == "fail":
+                        failures += 1
         suite = ET.Element("testsuite", {"name": "go-unit", "tests": str(len(tests)), "failures": str(failures)})
         for ev in tests:
             tc = ET.SubElement(suite, "testcase", {"classname": ev.get("Package", "webhook-ingestor"), "name": ev["Test"], "time": str(ev.get("Elapsed", 0))})
             if ev["Action"] == "fail":
                 ET.SubElement(tc, "failure", {"message": "test failed"})
         ET.ElementTree(suite).write("reports/junit.xml", encoding="utf-8", xml_declaration=True)
-        print(f"Unit tests recorded: {len(tests)}, failures: {failures}, coverage rate: {rate}")
-        if failures > 0:
+        test_rc = int(os.environ.get("TEST_RC", "0"))
+        print(f"Unit tests recorded: {len(tests)}, failures: {failures}, coverage rate: {rate}, exit_code: {test_rc}")
+        if failures > 0 or test_rc != 0:
             sys.exit(1)
         PY
 
@@ -93,7 +102,18 @@ tasks:
     cmds:
       - |
         if command -v govulncheck >/dev/null 2>&1; then
-          govulncheck ./... || echo "govulncheck completed with offline vulnerability DB warning"
+          rc=0
+          govulncheck ./... || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            echo "govulncheck found vulnerabilities (exit $rc)" >&2
+            exit "$rc"
+          elif [ "$rc" -ne 0 ]; then
+            if [ -n "${TF_BUILD:-}${CI:-}" ]; then
+              echo "govulncheck failed in CI (exit $rc)" >&2
+              exit "$rc"
+            fi
+            echo "govulncheck completed with local offline/toolchain warning (exit $rc)"
+          fi
         else
           go vet ./...
         fi

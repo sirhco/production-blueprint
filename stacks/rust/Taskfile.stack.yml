@@ -49,7 +49,16 @@ tasks:
     cmds:
       - |
         if command -v cargo-audit >/dev/null 2>&1; then
-          cargo audit || echo "cargo-audit completed with advisory check warning in offline environment"
+          rc=0
+          out="$(cargo audit 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          if [ "$rc" -ne 0 ]; then
+            if [ -n "${TF_BUILD:-}${CI:-}" ] || printf '%s\n' "$out" | grep -Eiq "vulnerabilit(y|ies) found"; then
+              echo "cargo-audit failed (exit $rc)" >&2
+              exit "$rc"
+            fi
+            echo "cargo-audit completed with local offline advisory DB warning (exit $rc)"
+          fi
         else
           echo "cargo-audit not installed; skipping advisory check"
         fi
@@ -72,4 +81,5 @@ tasks:
       - task: test:integration
       - task: test:race
       - task: fuzz
+      - task: sec
       - task: build

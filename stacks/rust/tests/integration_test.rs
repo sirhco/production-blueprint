@@ -287,3 +287,53 @@ fn fuzz_corpus_seeds_do_not_panic() {
         let _ = verifier.verify("1734000000", &text, &bytes, 1734000000);
     }
 }
+
+#[tokio::test]
+async fn rejects_oversized_envelope_fields_with_400_validation_error() {
+    let state = test_state();
+    let app = build_router(state.clone());
+    let ts = Utc::now().timestamp().to_string();
+    let oversized = "a".repeat(129);
+
+    let cases = [
+        serde_json::json!({
+            "event_id": oversized,
+            "event_type": "order.created",
+            "source": "billing",
+            "payload": {}
+        }),
+        serde_json::json!({
+            "event_id": "evt-1",
+            "event_type": oversized,
+            "source": "billing",
+            "payload": {}
+        }),
+        serde_json::json!({
+            "event_id": "evt-1",
+            "event_type": "order.created",
+            "source": oversized,
+            "payload": {}
+        }),
+    ];
+
+    for (idx, payload) in cases.iter().enumerate() {
+        let body = serde_json::to_vec(payload).unwrap();
+        let sig = compute_signature("test-secret", &ts, &body);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/webhooks/events")
+            .header("content-type", "application/json")
+            .header("X-Webhook-Timestamp", &ts)
+            .header("X-Webhook-Signature", &sig)
+            .header("Idempotency-Key", format!("idem-oversized-{idx}"))
+            .body(Body::from(body))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(err_json["code"], "VALIDATION_ERROR");
+    }
+
+    state.pool.shutdown().await;
+}

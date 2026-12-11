@@ -152,3 +152,66 @@ func TestConcurrentRegistrationOnlyCreatesOnce(t *testing.T) {
 		t.Fatalf("expected exactly 1 creator across 32 goroutines, got %d", createdCount)
 	}
 }
+
+func TestReplayFromDLQWithSnapshotAndRevertReplay(t *testing.T) {
+	now := time.Unix(1734000000, 0).UTC()
+	store := NewMemoryStore(func() time.Time { return now })
+
+	if err := store.RevertReplay("missing", Record{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing key, got %v", err)
+	}
+
+	_, _, err := store.RegisterOrGet(Record{
+		IdempotencyKey: "idem-revert",
+		EventID:        "evt-revert",
+		EventType:      "order.failed",
+		Source:         "billing",
+		PayloadHash:    "hash-revert",
+		RawPayload:     json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	if _, err := store.MarkProcessing("idem-revert"); err != nil {
+		t.Fatalf("mark processing 1 failed: %v", err)
+	}
+	if _, err := store.MarkRetry("idem-revert", "err-1"); err != nil {
+		t.Fatalf("mark retry failed: %v", err)
+	}
+	if _, err := store.MarkProcessing("idem-revert"); err != nil {
+		t.Fatalf("mark processing 2 failed: %v", err)
+	}
+	if _, err := store.MarkDeadLettered("idem-revert", "permanent boom"); err != nil {
+		t.Fatalf("mark dead lettered failed: %v", err)
+	}
+
+	replayed, prev, err := store.ReplayFromDLQWithSnapshot("idem-revert")
+	if err != nil {
+		t.Fatalf("replay with snapshot failed: %v", err)
+	}
+	if replayed.State != StateReceived || replayed.Attempts != 0 || replayed.ReplayCount != 1 || replayed.LastError != "" {
+		t.Fatalf("unexpected replayed record: %+v", replayed)
+	}
+	if prev.State != StateDeadLettered || prev.Attempts != 2 || prev.ReplayCount != 0 || prev.LastError != "permanent boom" {
+		t.Fatalf("unexpected snapshot record: %+v", prev)
+	}
+
+	if err := store.RevertReplay("idem-revert", prev); err != nil {
+		t.Fatalf("revert replay failed: %v", err)
+	}
+	reverted, err := store.Get("idem-revert")
+	if err != nil {
+		t.Fatalf("get reverted failed: %v", err)
+	}
+	if reverted.State != StateDeadLettered || reverted.Attempts != 2 || reverted.ReplayCount != 0 || reverted.LastError != "permanent boom" {
+		t.Fatalf("expected reverted DeadLettered record with original fields, got %+v", reverted)
+	}
+	if store.DLQCount() != 1 {
+		t.Fatalf("expected DLQCount=1 after revert, got %d", store.DLQCount())
+	}
+
+	// Calling RevertReplay when record is no longer Received must fail
+	if err := store.RevertReplay("idem-revert", prev); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("expected ErrInvalidTransition reverting non-Received record, got %v", err)
+	}
+}

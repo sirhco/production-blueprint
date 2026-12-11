@@ -119,6 +119,8 @@ func LogWithEvent(ctx context.Context, logger *slog.Logger, eventID, idempotency
 	)
 }
 
+const maxBufferedSpans = 512
+
 // SpanRecord captures an OpenTelemetry-compatible span for in-memory inspection and OTLP/HTTP export.
 type SpanRecord struct {
 	TraceID      string
@@ -179,12 +181,19 @@ func (t *Tracer) StartSpan(ctx context.Context, name string, attrs map[string]st
 			rec.Error = err.Error()
 		}
 		t.mu.Lock()
-		if len(t.recorded) >= 512 {
-			t.recorded = t.recorded[1:]
+		if len(t.recorded) >= maxBufferedSpans {
+			copy(t.recorded, t.recorded[1:])
+			t.recorded[len(t.recorded)-1] = rec
+		} else {
+			t.recorded = append(t.recorded, rec)
 		}
-		t.recorded = append(t.recorded, rec)
 		if t.otlpEndpoint != "" {
-			t.pending = append(t.pending, rec)
+			if len(t.pending) >= maxBufferedSpans {
+				copy(t.pending, t.pending[1:])
+				t.pending[len(t.pending)-1] = rec
+			} else {
+				t.pending = append(t.pending, rec)
+			}
 		}
 		t.mu.Unlock()
 	}

@@ -60,6 +60,9 @@ impl Config {
         if self.hmac_secret.is_empty() {
             return Err("WEBHOOK_HMAC_SECRET must be non-empty".to_string());
         }
+        if self.replay_window.is_zero() {
+            return Err("replay_window must be > 0".to_string());
+        }
         if self.worker_count == 0 || self.worker_count > 256 {
             return Err(format!("worker_count out of range: {}", self.worker_count));
         }
@@ -72,8 +75,13 @@ impl Config {
         if self.max_attempts == 0 || self.max_attempts > 20 {
             return Err(format!("max_attempts out of range: {}", self.max_attempts));
         }
-        if self.max_backoff < self.base_backoff {
-            return Err("max_backoff must be >= base_backoff".to_string());
+        if self.base_backoff.is_zero() || self.max_backoff < self.base_backoff {
+            return Err(
+                "base_backoff must be > 0 and max_backoff must be >= base_backoff".to_string(),
+            );
+        }
+        if self.shutdown_timeout.is_zero() {
+            return Err("shutdown_timeout must be > 0".to_string());
         }
         Ok(())
     }
@@ -92,4 +100,48 @@ fn env_parse<T: std::str::FromStr>(key: &str, default: T) -> T {
         .ok()
         .and_then(|s| s.trim().parse::<T>().ok())
         .unwrap_or(default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_config() -> Config {
+        Config {
+            listen_addr: "127.0.0.1:8080".into(),
+            service_name: "webhook-ingestor".into(),
+            hmac_secret: "secret".into(),
+            hmac_secret_secondary: None,
+            replay_window: Duration::from_secs(300),
+            worker_count: 4,
+            queue_capacity: 64,
+            max_attempts: 3,
+            base_backoff: Duration::from_millis(50),
+            max_backoff: Duration::from_millis(2000),
+            shutdown_timeout: Duration::from_secs(15),
+            otlp_endpoint: None,
+            git_sha: "dev".into(),
+            build_id: "local".into(),
+        }
+    }
+
+    #[test]
+    fn validate_accepts_valid_config() {
+        assert!(valid_config().validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_zero_durations() {
+        let mut cfg = valid_config();
+        cfg.replay_window = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = valid_config();
+        cfg.base_backoff = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = valid_config();
+        cfg.shutdown_timeout = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+    }
 }

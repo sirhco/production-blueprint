@@ -141,19 +141,18 @@ func (p *Pool) Replay(ctx context.Context, idempotencyKey string) (idempotency.R
 	}
 	p.mu.RUnlock()
 
-	rec, err := p.store.ReplayFromDLQ(idempotencyKey)
+	rec, prev, err := p.store.ReplayFromDLQWithSnapshot(idempotencyKey)
 	if err != nil {
+		return idempotency.Record{}, err
+	}
+
+	if err := p.Enqueue(ctx, idempotencyKey); err != nil {
+		_ = p.store.RevertReplay(idempotencyKey, prev)
+		p.metrics.SetDLQDepth(p.store.DLQCount())
 		return idempotency.Record{}, err
 	}
 	p.metrics.SetDLQDepth(p.store.DLQCount())
 	p.metrics.IncProcessed("replayed")
-
-	if err := p.Enqueue(ctx, idempotencyKey); err != nil {
-		_, _ = p.store.MarkProcessing(idempotencyKey)
-		_, _ = p.store.MarkDeadLettered(idempotencyKey, fmt.Sprintf("replay enqueue failed: %v", err))
-		p.metrics.SetDLQDepth(p.store.DLQCount())
-		return idempotency.Record{}, err
-	}
 	return rec, nil
 }
 

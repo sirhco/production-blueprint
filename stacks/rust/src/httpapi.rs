@@ -196,16 +196,22 @@ async fn ingest_webhook(
             );
         }
     };
-    if req.event_id.trim().is_empty()
-        || req.event_type.trim().is_empty()
-        || req.source.trim().is_empty()
+    let event_id = req.event_id.trim();
+    let event_type = req.event_type.trim();
+    let source = req.source.trim();
+    if event_id.is_empty()
+        || event_id.len() > 128
+        || event_type.is_empty()
+        || event_type.len() > 128
+        || source.is_empty()
+        || source.len() > 128
         || !req.payload.is_object()
     {
         state.metrics.inc_received("invalid_payload");
         return error_response(
             StatusCode::BAD_REQUEST,
             "VALIDATION_ERROR",
-            "event_id, event_type, source must be non-empty and payload must be a JSON object",
+            "event_id, event_type, source must be 1..=128 characters and payload must be a JSON object",
             &tc,
         );
     }
@@ -213,9 +219,9 @@ async fn ingest_webhook(
     let hash = payload_hash(&body);
     match state.store.register_or_get(
         idem_key.to_string(),
-        req.event_id.trim().to_string(),
-        req.event_type.trim().to_string(),
-        req.source.trim().to_string(),
+        event_id.to_string(),
+        event_type.to_string(),
+        source.to_string(),
         hash,
         tc.trace_id.clone(),
         req.payload,

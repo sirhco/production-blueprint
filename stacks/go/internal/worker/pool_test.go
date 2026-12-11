@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,6 +113,61 @@ func TestPoolBackpressureWhenQueueFull(t *testing.T) {
 	}
 	if err := pool.Enqueue(context.Background(), "k2"); !errors.Is(err, ErrQueueFull) {
 		t.Fatalf("expected ErrQueueFull, got %v", err)
+	}
+}
+
+func TestPoolReplayRollbackPreservesRecordAndMetrics(t *testing.T) {
+	store := idempotency.NewMemoryStore(nil)
+	metrics := telemetry.NewMetrics(1)
+	tracer := telemetry.NewTracer("webhook-ingestor", "")
+	logger := telemetry.NewJSONLogger(io.Discard, "webhook-ingestor", "test", "1")
+
+	pool := NewPool(PoolConfig{
+		WorkerCount:   1,
+		QueueCapacity: 1,
+		MaxAttempts:   2,
+		BaseBackoff:   5 * time.Millisecond,
+		MaxBackoff:    10 * time.Millisecond,
+	}, store, DefaultHandler{}, metrics, tracer, logger)
+	// Do not call Start() so queue stays deterministically full after blocker enqueue.
+	if err := pool.Enqueue(context.Background(), "blocker"); err != nil {
+		t.Fatalf("blocker enqueue failed: %v", err)
+	}
+
+	_, _, err := store.RegisterOrGet(idempotency.Record{
+		IdempotencyKey: "idem-dlq-full",
+		EventID:        "evt-dlq",
+		EventType:      "order.failed",
+		Source:         "billing",
+		PayloadHash:    "hash-dlq",
+		RawPayload:     json.RawMessage(`{}`),
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	_, _ = store.MarkProcessing("idem-dlq-full")
+	_, _ = store.MarkRetry("idem-dlq-full", "err-1")
+	_, _ = store.MarkProcessing("idem-dlq-full")
+	_, _ = store.MarkDeadLettered("idem-dlq-full", "original failure")
+
+	if _, err := pool.Replay(context.Background(), "idem-dlq-full"); !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("expected ErrQueueFull, got %v", err)
+	}
+
+	rec, err := store.Get("idem-dlq-full")
+	if err != nil {
+		t.Fatalf("get failed: %v", err)
+	}
+	if rec.State != idempotency.StateDeadLettered || rec.Attempts != 2 || rec.ReplayCount != 0 || rec.LastError != "original failure" {
+		t.Fatalf("expected rolled-back DeadLettered record with original counters/error, got %+v", rec)
+	}
+
+	prom := metrics.RenderPrometheus()
+	if strings.Contains(prom, `outcome="replayed"`) {
+		t.Fatalf("expected replayed metric not to be incremented on rollback, got:\n%s", prom)
+	}
+	if !strings.Contains(prom, "webhook_dlq_depth 1") {
+		t.Fatalf("expected webhook_dlq_depth 1, got:\n%s", prom)
 	}
 }
 

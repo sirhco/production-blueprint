@@ -51,6 +51,8 @@ type Store interface {
 	MarkRetry(idempotencyKey, errMsg string) (Record, error)
 	MarkDeadLettered(idempotencyKey, errMsg string) (Record, error)
 	ReplayFromDLQ(idempotencyKey string) (Record, error)
+	ReplayFromDLQWithSnapshot(idempotencyKey string) (replayed Record, previous Record, err error)
+	RevertReplay(idempotencyKey string, previous Record) error
 	ListDLQ() []Record
 	DLQCount() int
 }
@@ -194,23 +196,49 @@ func (s *MemoryStore) MarkDeadLettered(idempotencyKey, errMsg string) (Record, e
 }
 
 func (s *MemoryStore) ReplayFromDLQ(idempotencyKey string) (Record, error) {
+	rec, _, err := s.ReplayFromDLQWithSnapshot(idempotencyKey)
+	return rec, err
+}
+
+func (s *MemoryStore) ReplayFromDLQWithSnapshot(idempotencyKey string) (replayed Record, previous Record, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	rec, ok := s.records[idempotencyKey]
 	if !ok {
-		return Record{}, ErrNotFound
+		return Record{}, Record{}, ErrNotFound
 	}
 	if rec.State != StateDeadLettered {
-		return Record{}, ErrInvalidTransition
+		return Record{}, Record{}, ErrInvalidTransition
 	}
+	prev := cloneRecord(rec)
 	rec.State = StateReceived
 	rec.Attempts = 0
 	rec.ReplayCount++
 	rec.LastError = ""
 	rec.UpdatedAt = s.nowFn().UTC()
 	s.records[idempotencyKey] = rec
-	return cloneRecord(rec), nil
+	return cloneRecord(rec), prev, nil
+}
+
+func (s *MemoryStore) RevertReplay(idempotencyKey string, previous Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rec, ok := s.records[idempotencyKey]
+	if !ok {
+		return ErrNotFound
+	}
+	if rec.State != StateReceived {
+		return ErrInvalidTransition
+	}
+	rec.State = StateDeadLettered
+	rec.Attempts = previous.Attempts
+	rec.ReplayCount = previous.ReplayCount
+	rec.LastError = previous.LastError
+	rec.UpdatedAt = s.nowFn().UTC()
+	s.records[idempotencyKey] = rec
+	return nil
 }
 
 func (s *MemoryStore) ListDLQ() []Record {

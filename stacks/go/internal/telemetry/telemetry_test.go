@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -80,10 +82,10 @@ func TestMetricsPrometheusOutputAndOTLPExport(t *testing.T) {
 		}
 	}
 
-	var receivedOTLP bool
+	var receivedOTLP atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/traces" {
-			receivedOTLP = true
+			receivedOTLP.Store(true)
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -96,7 +98,35 @@ func TestMetricsPrometheusOutputAndOTLPExport(t *testing.T) {
 	if err := tracer.Shutdown(context.Background()); err != nil {
 		t.Fatalf("tracer shutdown failed: %v", err)
 	}
-	if !receivedOTLP {
+	if !receivedOTLP.Load() {
 		t.Fatal("expected OTLP/HTTP trace export to /v1/traces")
+	}
+}
+
+func TestTracerCapsRecordedAndPendingSpans(t *testing.T) {
+	tracer := NewTracer("webhook-ingestor", "http://127.0.0.1:4318")
+	const totalSpans = 620
+	for i := 0; i < totalSpans; i++ {
+		_, end := tracer.StartSpan(context.Background(), fmt.Sprintf("span-%d", i), nil)
+		end(nil)
+	}
+
+	tracer.mu.Lock()
+	recordedLen := len(tracer.recorded)
+	pendingLen := len(tracer.pending)
+	firstPending := tracer.pending[0].Name
+	lastPending := tracer.pending[pendingLen-1].Name
+	tracer.mu.Unlock()
+
+	if recordedLen != maxBufferedSpans {
+		t.Fatalf("expected recorded spans capped at %d, got %d", maxBufferedSpans, recordedLen)
+	}
+	if pendingLen != maxBufferedSpans {
+		t.Fatalf("expected pending spans capped at %d, got %d", maxBufferedSpans, pendingLen)
+	}
+	wantFirst := fmt.Sprintf("span-%d", totalSpans-maxBufferedSpans)
+	wantLast := fmt.Sprintf("span-%d", totalSpans-1)
+	if firstPending != wantFirst || lastPending != wantLast {
+		t.Fatalf("expected oldest spans evicted (first=%q last=%q), got first=%q last=%q", wantFirst, wantLast, firstPending, lastPending)
 	}
 }
