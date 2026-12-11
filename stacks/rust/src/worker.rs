@@ -72,8 +72,8 @@ impl WorkerPool {
                     let Some(job) = maybe_job else {
                         break;
                     };
-                    let current = depth_clone.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
-                    metrics_clone.set_queue_depth(current);
+                    depth_clone.fetch_sub(1, Ordering::SeqCst);
+                    metrics_clone.set_queue_depth(depth_clone.load(Ordering::SeqCst));
                     process_job(
                         worker_id,
                         job,
@@ -112,17 +112,28 @@ impl WorkerPool {
         let Some(tx) = guard.as_ref() else {
             return Err(PoolError::Draining);
         };
+        self.queue_depth.fetch_add(1, Ordering::SeqCst);
         match tx.try_send(Job {
             idempotency_key,
             trace,
         }) {
             Ok(()) => {
-                let current = self.queue_depth.fetch_add(1, Ordering::SeqCst) + 1;
-                self.metrics.set_queue_depth(current);
+                self.metrics
+                    .set_queue_depth(self.queue_depth.load(Ordering::SeqCst));
                 Ok(())
             }
-            Err(mpsc::error::TrySendError::Full(_)) => Err(PoolError::QueueFull),
-            Err(mpsc::error::TrySendError::Closed(_)) => Err(PoolError::Draining),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.queue_depth.fetch_sub(1, Ordering::SeqCst);
+                self.metrics
+                    .set_queue_depth(self.queue_depth.load(Ordering::SeqCst));
+                Err(PoolError::QueueFull)
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.queue_depth.fetch_sub(1, Ordering::SeqCst);
+                self.metrics
+                    .set_queue_depth(self.queue_depth.load(Ordering::SeqCst));
+                Err(PoolError::Draining)
+            }
         }
     }
 
@@ -134,20 +145,17 @@ impl WorkerPool {
         if self.draining.load(Ordering::SeqCst) {
             return Err(PoolError::Draining);
         }
-        let rec = self
+        let (rec, previous) = self
             .store
-            .replay_from_dlq(idempotency_key)
+            .replay_from_dlq_with_snapshot(idempotency_key)
             .map_err(PoolError::Store)?;
-        self.metrics.set_dlq_depth(self.store.dlq_count());
-        self.metrics.inc_processed("replayed");
         if let Err(err) = self.enqueue(idempotency_key.to_string(), trace).await {
-            let _ = self.store.mark_processing(idempotency_key);
-            let _ = self
-                .store
-                .mark_dead_lettered(idempotency_key, format!("replay enqueue failed: {err:?}"));
+            let _ = self.store.revert_replay(idempotency_key, &previous);
             self.metrics.set_dlq_depth(self.store.dlq_count());
             return Err(err);
         }
+        self.metrics.set_dlq_depth(self.store.dlq_count());
+        self.metrics.inc_processed("replayed");
         Ok(rec)
     }
 
@@ -305,4 +313,118 @@ pub fn backoff_delay(attempt: u32, base: Duration, max: Duration) -> Duration {
     }
     let jitter_ms = rand::rng().random_range(0..=max_ms);
     Duration::from_millis(jitter_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::idempotency::EventState;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_enqueue_and_dequeue_never_underflows_queue_depth() {
+        let store = MemoryStore::new();
+        let metrics = Metrics::new(64);
+        let tracer = Tracer::new("webhook-ingestor", None);
+        let pool = WorkerPool::start(
+            PoolConfig {
+                worker_count: 4,
+                queue_capacity: 64,
+                max_attempts: 1,
+                base_backoff: Duration::from_millis(1),
+                max_backoff: Duration::from_millis(2),
+            },
+            store.clone(),
+            metrics,
+            tracer,
+        );
+
+        let mut tasks = Vec::new();
+        for i in 0..100 {
+            let key = format!("idem-depth-{i}");
+            store
+                .register_or_get(
+                    key.clone(),
+                    format!("evt-{i}"),
+                    "order.created".into(),
+                    "billing".into(),
+                    format!("hash-{i}"),
+                    "0123456789abcdef0123456789abcdef".into(),
+                    serde_json::json!({}),
+                )
+                .unwrap();
+            let p = Arc::clone(&pool);
+            tasks.push(tokio::spawn(async move {
+                for _ in 0..5 {
+                    match p.enqueue(key.clone(), TraceContext::generate()).await {
+                        Ok(()) => break,
+                        Err(PoolError::QueueFull) => tokio::task::yield_now().await,
+                        Err(other) => panic!("unexpected enqueue error: {other:?}"),
+                    }
+                }
+            }));
+        }
+
+        for t in tasks {
+            t.await.unwrap();
+        }
+        pool.shutdown().await;
+        assert_eq!(pool.queue_depth(), 0);
+    }
+
+    #[tokio::test]
+    async fn replay_failure_rolls_back_record_and_does_not_increment_replayed_metric() {
+        let store = MemoryStore::new();
+        let metrics = Metrics::new(1);
+        let (tx, _rx) = mpsc::channel::<Job>(1);
+        let pool = WorkerPool {
+            tx: Mutex::new(Some(tx)),
+            store: store.clone(),
+            metrics: metrics.clone(),
+            queue_capacity: 1,
+            queue_depth: Arc::new(AtomicUsize::new(0)),
+            draining: Arc::new(AtomicBool::new(false)),
+            handles: Mutex::new(Vec::new()),
+        };
+
+        // Saturate the single-slot queue deterministically while _rx stays open.
+        pool.enqueue("blocker".into(), TraceContext::generate())
+            .await
+            .unwrap();
+        assert_eq!(pool.queue_depth(), 1);
+
+        store
+            .register_or_get(
+                "idem-dlq-full".into(),
+                "evt-dlq".into(),
+                "order.failed".into(),
+                "billing".into(),
+                "hash-dlq".into(),
+                "0123456789abcdef0123456789abcdef".into(),
+                serde_json::json!({}),
+            )
+            .unwrap();
+        store.mark_processing("idem-dlq-full").unwrap();
+        store.mark_retry("idem-dlq-full", "err-1".into()).unwrap();
+        store.mark_processing("idem-dlq-full").unwrap();
+        store
+            .mark_dead_lettered("idem-dlq-full", "original failure".into())
+            .unwrap();
+
+        let err = pool
+            .replay("idem-dlq-full", TraceContext::generate())
+            .await
+            .unwrap_err();
+        assert_eq!(err, PoolError::QueueFull);
+        assert_eq!(pool.queue_depth(), 1);
+
+        let rec = store.get("idem-dlq-full").unwrap();
+        assert_eq!(rec.state, EventState::DeadLettered);
+        assert_eq!(rec.attempts, 2);
+        assert_eq!(rec.replay_count, 0);
+        assert_eq!(rec.last_error.as_deref(), Some("original failure"));
+
+        let prom = metrics.render_prometheus();
+        assert!(!prom.contains("outcome=\"replayed\""));
+        assert!(prom.contains("webhook_dlq_depth 1"));
+    }
 }

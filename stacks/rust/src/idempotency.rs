@@ -155,15 +155,41 @@ impl MemoryStore {
     }
 
     pub fn replay_from_dlq(&self, key: &str) -> Result<EventRecord, StoreError> {
+        self.replay_from_dlq_with_snapshot(key).map(|(rec, _)| rec)
+    }
+
+    pub fn replay_from_dlq_with_snapshot(
+        &self,
+        key: &str,
+    ) -> Result<(EventRecord, EventRecord), StoreError> {
         let mut map = self.inner.write().expect("store lock poisoned");
         let rec = map.get_mut(key).ok_or(StoreError::NotFound)?;
         if rec.state != EventState::DeadLettered {
             return Err(StoreError::InvalidTransition);
         }
+        let previous = rec.clone();
         rec.state = EventState::Received;
         rec.attempts = 0;
         rec.replay_count += 1;
         rec.last_error = None;
+        rec.updated_at = Utc::now();
+        Ok((rec.clone(), previous))
+    }
+
+    pub fn revert_replay(
+        &self,
+        key: &str,
+        previous: &EventRecord,
+    ) -> Result<EventRecord, StoreError> {
+        let mut map = self.inner.write().expect("store lock poisoned");
+        let rec = map.get_mut(key).ok_or(StoreError::NotFound)?;
+        if rec.state != EventState::Received {
+            return Err(StoreError::InvalidTransition);
+        }
+        rec.state = EventState::DeadLettered;
+        rec.attempts = previous.attempts;
+        rec.replay_count = previous.replay_count;
+        rec.last_error = previous.last_error.clone();
         rec.updated_at = Utc::now();
         Ok(rec.clone())
     }
@@ -238,5 +264,39 @@ mod tests {
             store.replay_from_dlq("idem-1").unwrap_err(),
             StoreError::InvalidTransition
         );
+    }
+
+    #[test]
+    fn revert_replay_restores_dead_lettered_record_counters() {
+        let store = MemoryStore::new();
+        store
+            .register_or_get(
+                "idem-revert".into(),
+                "evt-revert".into(),
+                "order.failed".into(),
+                "billing".into(),
+                "hash-revert".into(),
+                "0123456789abcdef0123456789abcdef".into(),
+                serde_json::json!({}),
+            )
+            .unwrap();
+        store.mark_processing("idem-revert").unwrap();
+        store.mark_retry("idem-revert", "err-1".into()).unwrap();
+        store.mark_processing("idem-revert").unwrap();
+        store
+            .mark_dead_lettered("idem-revert", "permanent boom".into())
+            .unwrap();
+
+        let (replayed, previous) = store.replay_from_dlq_with_snapshot("idem-revert").unwrap();
+        assert_eq!(replayed.state, EventState::Received);
+        assert_eq!(replayed.attempts, 0);
+        assert_eq!(replayed.replay_count, 1);
+        assert_eq!(replayed.last_error, None);
+
+        let reverted = store.revert_replay("idem-revert", &previous).unwrap();
+        assert_eq!(reverted.state, EventState::DeadLettered);
+        assert_eq!(reverted.attempts, 2);
+        assert_eq!(reverted.replay_count, 0);
+        assert_eq!(reverted.last_error.as_deref(), Some("permanent boom"));
     }
 }

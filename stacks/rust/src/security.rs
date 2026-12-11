@@ -69,10 +69,10 @@ impl Verifier {
             return Err(VerifyError::InvalidFormat);
         }
 
-        if now_unix - ts_val > self.replay_window_secs {
+        if now_unix.saturating_sub(ts_val) > self.replay_window_secs {
             return Err(VerifyError::ExpiredTimestamp);
         }
-        if ts_val - now_unix > self.replay_window_secs {
+        if ts_val.saturating_sub(now_unix) > self.replay_window_secs {
             return Err(VerifyError::FutureTimestamp);
         }
 
@@ -185,6 +185,26 @@ mod tests {
                 1734000300
             ),
             Err(VerifyError::SignatureMismatch)
+        );
+    }
+
+    #[test]
+    fn rejects_extreme_i64_timestamps_without_overflow() {
+        let v = Verifier::new("primary", None, 300);
+        let body = br#"{"event_id":"evt-extreme"}"#;
+
+        let min_ts = i64::MIN.to_string();
+        let min_sig = compute_signature("primary", &min_ts, body);
+        assert_eq!(
+            v.verify(&min_ts, &min_sig, body, 1_734_000_000),
+            Err(VerifyError::ExpiredTimestamp)
+        );
+
+        let max_ts = i64::MAX.to_string();
+        let max_sig = compute_signature("primary", &max_ts, body);
+        assert_eq!(
+            v.verify(&max_ts, &max_sig, body, 1_734_000_000),
+            Err(VerifyError::FutureTimestamp)
         );
     }
 }

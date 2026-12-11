@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tracing::warn;
 
 const DURATION_BUCKETS: [f64; 10] = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
+const MAX_BUFFERED_SPANS: usize = 512;
 
 #[derive(Debug, Clone)]
 pub struct SpanRecord {
@@ -125,29 +127,58 @@ impl Tracer {
             }]
         });
         let body = payload.to_string();
-        let stripped = endpoint
-            .strip_prefix("http://")
-            .or_else(|| endpoint.strip_prefix("https://"))
-            .unwrap_or(endpoint);
-        let host_port = stripped.split('/').next().unwrap_or(stripped);
-        if let Ok(mut stream) = TcpStream::connect(host_port).await {
+        let host_port = match resolve_otlp_host_port(endpoint) {
+            Ok(hp) => hp,
+            Err(reason) => {
+                warn!(endpoint = %endpoint, reason, "skipping OTLP trace export");
+                return;
+            }
+        };
+        if let Ok(mut stream) = TcpStream::connect(&host_port).await {
             let req = format!(
                 "POST /v1/traces HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
-            let _ = stream.write_all(req.as_bytes()).await;
+            if stream.write_all(req.as_bytes()).await.is_ok() {
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            }
         }
     }
 
     fn record(&self, rec: SpanRecord) {
         let mut g = self.inner.lock().expect("tracer lock poisoned");
-        if g.recorded.len() >= 512 {
+        if g.recorded.len() >= MAX_BUFFERED_SPANS {
             g.recorded.remove(0);
         }
         g.recorded.push(rec.clone());
         if self.otlp_endpoint.is_some() {
+            if g.pending.len() >= MAX_BUFFERED_SPANS {
+                g.pending.remove(0);
+            }
             g.pending.push(rec);
         }
+    }
+}
+
+fn resolve_otlp_host_port(endpoint: &str) -> Result<String, &'static str> {
+    if endpoint.starts_with("https://") {
+        return Err("https endpoints require TLS and are skipped by raw TCP exporter");
+    }
+    let stripped = endpoint.strip_prefix("http://").unwrap_or(endpoint);
+    let authority = stripped.split('/').next().unwrap_or(stripped).trim();
+    if authority.is_empty() {
+        return Err("empty OTLP endpoint authority");
+    }
+    let has_port = if authority.starts_with('[') {
+        authority.contains("]:")
+    } else {
+        authority.contains(':')
+    };
+    if has_port {
+        Ok(authority.to_string())
+    } else {
+        Ok(format!("{authority}:80"))
     }
 }
 
@@ -409,5 +440,36 @@ fn write_counter_map(
     let _ = writeln!(out, "# HELP {name} {help}.\n# TYPE {name} counter");
     for (k, v) in values {
         let _ = writeln!(out, "{name}{{{label}=\"{k}\"}} {v}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_pending_and_recorded_spans() {
+        let tracer = Tracer::new("webhook-ingestor", Some("http://localhost:4318".into()));
+        let parent = TraceContext::generate();
+        for i in 0..(MAX_BUFFERED_SPANS + 32) {
+            let (_, guard) = tracer.start_span(&parent, format!("span-{i}"), BTreeMap::new());
+            guard.finish(None);
+        }
+        let inner = tracer.inner.lock().expect("tracer lock poisoned");
+        assert_eq!(inner.recorded.len(), MAX_BUFFERED_SPANS);
+        assert_eq!(inner.pending.len(), MAX_BUFFERED_SPANS);
+    }
+
+    #[test]
+    fn resolves_otlp_endpoints_and_skips_https() {
+        assert_eq!(
+            resolve_otlp_host_port("http://otel-collector"),
+            Ok("otel-collector:80".to_string())
+        );
+        assert_eq!(
+            resolve_otlp_host_port("http://otel-collector:4318/v1/traces"),
+            Ok("otel-collector:4318".to_string())
+        );
+        assert!(resolve_otlp_host_port("https://otel-collector:4318").is_err());
     }
 }
