@@ -84,7 +84,7 @@ if [[ "${NON_EXEC}" -eq 0 ]]; then
 fi
 
 # 3. Verify fuzz regression seeds exist under testdata/fuzz/
-SEED_COUNT="$(find . -path '*/testdata/fuzz/*' -type f ! -path './.git/*' | wc -l | tr -d ' ')"
+SEED_COUNT="$(find . -path '*/testdata/fuzz/*' -type f ! -path './.git/*' ! -path './.orchestration/*' ! -path './.worktrees/*' | wc -l | tr -d ' ')"
 if [[ "${SEED_COUNT}" -lt 1 ]]; then
   fail "No regression fuzz seeds found under any testdata/fuzz/ directory"
 else
@@ -96,7 +96,7 @@ if python3 - <<'PY'
 import pathlib, re, sys
 
 pattern = re.compile(r"\b(" + "TO" + "DO|" + "TB" + "D|" + "FIX" + "ME" + r")\b|<YOUR_[A-Z0-9_]+>")
-excluded_dirs = {".git", "orchestration", "target", "bin", "reports", "node_modules", "__pycache__"}
+excluded_dirs = {".git", ".orchestration", ".worktrees", "orchestration", "target", "bin", "reports", "node_modules", "__pycache__"}
 excluded_files = {"verify-handoff.sh"}
 
 hits = []
@@ -230,12 +230,16 @@ fi
 
 # 8. In --strict mode, verify all checkboxes in docs/HANDOFF_ACCEPTANCE.md are checked
 if [[ "${STRICT}" == "true" ]]; then
-  UNCHECKED="$(grep -nE '(\[[[:space:]]\])' docs/HANDOFF_ACCEPTANCE.md || true)"
-  if [[ -n "${UNCHECKED}" ]]; then
-    fail "--strict mode: unchecked items remain in docs/HANDOFF_ACCEPTANCE.md:"
-    echo "${UNCHECKED}" >&2
+  if [[ ! -f docs/HANDOFF_ACCEPTANCE.md ]]; then
+    fail "--strict mode: docs/HANDOFF_ACCEPTANCE.md is missing"
   else
-    pass "--strict mode: all checkboxes in docs/HANDOFF_ACCEPTANCE.md are checked"
+    UNCHECKED="$(grep -nE '(\[[[:space:]]\])' docs/HANDOFF_ACCEPTANCE.md || true)"
+    if [[ -n "${UNCHECKED}" ]]; then
+      fail "--strict mode: unchecked items remain in docs/HANDOFF_ACCEPTANCE.md:"
+      echo "${UNCHECKED}" >&2
+    else
+      pass "--strict mode: all checkboxes in docs/HANDOFF_ACCEPTANCE.md are checked"
+    fi
   fi
 fi
 
