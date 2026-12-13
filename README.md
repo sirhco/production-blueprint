@@ -7,6 +7,8 @@ Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establ
 | Path | Responsibility |
 |---|---|
 | `Taskfile.yml` | Uniform operational interface (`setup`, `fmt`, `lint`, `test:unit`, `test:integration`, `test:race`, `fuzz`, `sec`, `build`, `ci`, `verify-handoff`, `init-stack`) |
+| `AGENTS.md` & `.agents/skills/` | Cross-agent engineering/ops contract, safe automation boundaries, and shared skills (`incident-triage`, `add-endpoint`, `handoff-audit`) |
+| `mise.toml` | Hermetic toolchain version pins for local laptops, AI agent sandboxes, and CI |
 | `api/openapi.yaml` | Versioned OpenAPI 3.1 HTTP/JSON contract for the Webhook & Event Ingestion Engine |
 | `stacks/go/` | Primary reference engine (Go 1.26+, pure stdlib, OTLP `/v1/traces` + `/v1/metrics` push + `GET /metrics`) |
 | `stacks/rust/` | Primary reference engine (Rust 2024, Axum + Tokio, OTLP `/v1/traces` + `/v1/metrics` push + `GET /metrics`) |
@@ -16,7 +18,7 @@ Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establ
 | `templates/minimal/` | Stripped-down production service starters (`go`, `rust`) without webhook domain code (`--mode minimal`) |
 | `azure-pipelines.yml` & `.azuredevops/` | 4-stage Azure Pipelines workflow calling `Taskfile.yml`, PR template, and `main` branch policies |
 | `.github/` | 4-stage GitHub Actions workflow calling `Taskfile.yml`, PR template, `CODEOWNERS`, Dependabot, and `main` ruleset |
-| `docs/` | Architecture, data contracts, ADR-0001, symptom-driven Day-2 runbooks, and formal handoff acceptance checklist |
+| `docs/` | Architecture, data contracts, ADR-0001 (idempotency), ADR-0002 (AI service guardrails), symptom-driven Day-2 runbooks, and formal handoff acceptance checklist |
 | `ops/` | OTLP-first Collector config (Azure Monitor / Datadog / OTLP / Prometheus), Aspire Dashboard Compose stack (+ optional `--profile prometheus`), alerts, and Grafana dashboard |
 | `scripts/` | `verify-handoff.sh`, `init-stack.sh`, `apply-azdo-policies.sh`, and `apply-gh-rulesets.sh` |
 

@@ -38,6 +38,7 @@ This document is the formal transfer gate between the delivering engineering tea
 - [ ] Receiving team verified RBAC `Key Vault Secrets Officer` / `Key Vault Secrets User` assignments on `kv-prod-webhooks-eastus`.
 - [ ] Automated Key Vault expiration alerts configured at 30 days and 7 days prior to expiry in Azure Monitor.
 - [ ] Zero static secrets verified via `task sec` and `gitleaks` scan on full git history.
+- [ ] AI-assisted operations boundaries (`AGENTS.md` and `.agents/skills/`) reviewed with receiving SREs, including PII/secret redaction before external AI usage and human-approval gates on mutating triage actions.
 
 ## 4. Game-Day Operational Drill Sign-Offs
 
@@ -54,9 +55,9 @@ This document is the formal transfer gate between the delivering engineering tea
 | Session | Topic | Artifacts Reviewed | Recording / Notes Link | Completed |
 |---|---|---|---|---|
 | KT-01 | Architecture, Invariants & State Machine | `docs/ARCHITECTURE.md`, `docs/adr/0001-idempotency-model.md`, `api/openapi.yaml` | `wiki://handoff/production-blueprint/kt-01` | [ ] |
-| KT-02 | Local Dev, `Taskfile.yml`, Testing & Fuzzing | `Taskfile.yml`, `stacks/go/Taskfile.stack.yml`, `stacks/rust/Taskfile.stack.yml` | `wiki://handoff/production-blueprint/kt-02` | [ ] |
-| KT-03 | Azure Pipelines CI/CD, SBOM & Branch Policies | `azure-pipelines.yml`, `.azuredevops/branch-policies.json`, `scripts/apply-azdo-policies.sh` | `wiki://handoff/production-blueprint/kt-03` | [ ] |
-| KT-04 | Day-2 Runbooks, Alerts, Tracing & Secret Rotation | `docs/RUNBOOK.md`, `ops/alerts.yaml`, `ops/dashboard.json`, `ops/docker-compose.yml` | `wiki://handoff/production-blueprint/kt-04` | [ ] |
+| KT-02 | Local Dev, `Taskfile.yml`, `AGENTS.md`, Testing & Fuzzing | `Taskfile.yml`, `AGENTS.md`, `mise.toml`, `stacks/go/Taskfile.stack.yml`, `stacks/rust/Taskfile.stack.yml` | `wiki://handoff/production-blueprint/kt-02` | [ ] |
+| KT-03 | Azure Pipelines / GitHub Actions CI/CD, SBOM & Branch Policies | `azure-pipelines.yml`, `.github/workflows/ci.yml`, `.azuredevops/branch-policies.json`, `.github/ruleset.json` | `wiki://handoff/production-blueprint/kt-03` | [ ] |
+| KT-04 | Day-2 Runbooks, Alerts, OTLP Tracing, Skills & Secret Rotation | `docs/RUNBOOK.md`, `.agents/skills/`, `ops/alerts.yaml`, `ops/dashboard.json`, `ops/docker-compose.yml` | `wiki://handoff/production-blueprint/kt-04` | [ ] |
 
 ## 6. Final Transfer Sign-Off
 

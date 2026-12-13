@@ -7,4 +7,5 @@ Describe the user-facing or operational change and link the tracking issue (`Clo
 - [ ] **API & Data Contracts Synced:** Updated `api/openapi.yaml` and `docs/DATA_CONTRACTS.md` (if endpoints, headers, metrics, or payloads changed).
 - [ ] **Runbooks & Alerts Synced:** Updated `docs/RUNBOOK.md` and `ops/alerts.yaml`, and verified every alert anchor resolves cleanly via `task verify-handoff`.
 - [ ] **Security Review:** Verified zero hardcoded secrets, preserved constant-time signature checks, and reviewed new dependencies (`task sec`).
+- [ ] **AI-Assisted Code Review:** Human-reviewed any AI-generated diffs for security/concurrency invariants, verified no hallucinated dependencies, and confirmed local `task ci` execution.
 - [ ] **Backward Compatibility & Rollback:** Confirmed safe zero-downtime deployment and documented rollback impact.

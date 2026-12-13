@@ -41,13 +41,16 @@ cd "${REPO_ROOT}"
 # 1. Verify required core forge-agnostic files and ADRs exist
 REQUIRED_FILES=(
   "README.md"
+  "AGENTS.md"
   "Taskfile.yml"
+  "mise.toml"
   "api/openapi.yaml"
   "docs/ARCHITECTURE.md"
   "docs/DATA_CONTRACTS.md"
   "docs/RUNBOOK.md"
   "docs/HANDOFF_ACCEPTANCE.md"
   "docs/adr/0001-idempotency-model.md"
+  "docs/adr/0002-ai-service-guardrails.md"
   "ops/alerts.yaml"
   "ops/dashboard.json"
   "ops/docker-compose.yml"
@@ -96,6 +99,7 @@ fi
 if [[ -f ".github/workflows/ci.yml" ]]; then
   HAS_GITHUB=true
   GH_FILES=(
+    ".github/copilot-instructions.md"
     ".github/pull_request_template.md"
     ".github/CODEOWNERS"
     ".github/dependabot.yml"
@@ -270,6 +274,34 @@ then
   pass "Taskfile.yml and all Taskfile.stack.yml contracts satisfied"
 else
   fail "Taskfile target contract check failed"
+fi
+
+# 6b. Verify shared agent skills under .agents/skills/*/SKILL.md have valid frontmatter
+if python3 - <<'PY'
+import pathlib, re, sys
+
+skills = sorted(pathlib.Path(".agents/skills").glob("*/SKILL.md"))
+if not skills:
+    print("No shared agent skills found under .agents/skills/*/SKILL.md", file=sys.stderr)
+    sys.exit(1)
+
+for skill in skills:
+    text = skill.read_text(encoding="utf-8")
+    m = re.match(r"^---\n(.*?)\n---\n", text, flags=re.DOTALL)
+    if not m:
+        print(f"{skill} missing YAML frontmatter", file=sys.stderr)
+        sys.exit(1)
+    fm = m.group(1)
+    if not re.search(r"^name:\s*\S+", fm, flags=re.MULTILINE) or not re.search(r"^description:\s*\S+", fm, flags=re.MULTILINE):
+        print(f"{skill} frontmatter must define non-empty name and description", file=sys.stderr)
+        sys.exit(1)
+
+print(f"Verified {len(skills)} shared agent skill(s) under .agents/skills/")
+PY
+then
+  pass "Shared agent skills (.agents/skills/*/SKILL.md) verified"
+else
+  fail "Shared agent skills validation failed"
 fi
 
 # 7. Verify active JSON configs parse cleanly
