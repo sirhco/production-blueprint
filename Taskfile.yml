@@ -72,6 +72,6 @@ tasks:
       - ./scripts/verify-handoff.sh {{.CLI_ARGS}}
 
   init-stack:
-    desc: "Promote stacks/<lang>/ to the repository root and remove unused stacks (usage: task init-stack -- go)"
+    desc: "Promote a stack to repo root and prune unused stacks/forges (usage: task init-stack -- go --forge github --mode minimal)"
     cmds:
       - ./scripts/init-stack.sh {{.CLI_ARGS}}

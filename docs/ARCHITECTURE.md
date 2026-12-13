@@ -10,8 +10,8 @@
 2. **At-most-once execution per `Idempotency-Key`:** Duplicate deliveries with an identical SHA-256 `payload_hash` return `200 OK` (`deduplicated: true`) without re-enqueuing. Reusing a key with a divergent payload returns `409 Conflict`.
 3. **Bounded memory & explicit backpressure:** The worker pool uses a fixed-capacity channel (`WEBHOOK_QUEUE_CAPACITY`). When saturated, ingress immediately sheds load with `503 Service Unavailable` so upstream senders apply backoff instead of causing OOM kills.
 4. **Deterministic state machine:** Events follow strict transitions (`Received -> Processing -> Succeeded | DeadLettered`, and `DeadLettered -> Received` exclusively via `POST /v1/dlq/{idempotency_key}/replay`). See `docs/adr/0001-idempotency-model.md`.
-5. **Graceful termination:** On `SIGTERM` or `SIGINT`, `/readyz` flips to `503 Service Unavailable`, HTTP ingress stops accepting new connections, and in-flight workers drain up to `SHUTDOWN_TIMEOUT_SECONDS` before OTLP trace flush and exit.
-6. **Zero local/CI drift:** Local developers and `azure-pipelines.yml` invoke the exact same `Taskfile.yml` targets across every language stack.
+5. **Graceful termination:** On `SIGTERM` or `SIGINT`, `/readyz` flips to `503 Service Unavailable`, HTTP ingress stops accepting new connections, and in-flight workers drain up to `SHUTDOWN_TIMEOUT_SECONDS` before final OTLP trace/metric flush and exit.
+6. **Zero local/CI drift:** Local developers, `azure-pipelines.yml`, and `.github/workflows/ci.yml` invoke the exact same `Taskfile.yml` targets across every language stack.
 
 ## 2. Component Topology
 
@@ -39,8 +39,9 @@ Upstream Webhook Sender
          ┌─────────────────────────────────────────┼───────────────────┐
          ▼                                         ▼                   ▼
    stdout JSON logs                         GET /metrics        OTLP/HTTP :4318
- (trace_id, event_id,                      (Prometheus)        (OTel Collector ->
-   idempotency_key)                                                  Jaeger)
+ (trace_id, event_id,                     (local triage)     (/v1/traces + /v1/metrics ->
+   idempotency_key)                                           OTel Collector -> Aspire /
+                                                              Azure Monitor / Datadog / Prom)
 ```
 
 ## 3. Polyglot Operational Contract
@@ -57,9 +58,10 @@ Every directory under `stacks/<lang>/` implements the identical 10-target `Taskf
 | `stacks/python/` | Polyglot overlay | Python 3.13+ | `compileall`/`ruff`, `unittest`, fuzz corpus check |
 | `stacks/typescript/` | Polyglot overlay | Node 24+ / TS | `node --check`/`tsc`, `node --test`, fuzz corpus check |
 
-Use `task init-stack -- <lang>` to promote one stack to the repository root and remove unused stacks when spinning up a dedicated production service repository.
+Use `task init-stack -- <lang> [--forge azdo|github|both] [--mode reference|minimal]` to promote one stack (full webhook reference or stripped-down minimal starter from `templates/minimal/`) to the repository root and prune unused stacks/forges cleanly.
 
-## 4. Build Provenance & Observability
+## 4. Build Provenance & OTLP-First Observability
 
-- Every release binary embeds `GIT_SHA` and `BUILD_ID` (from Azure Pipelines `Build.SourceVersion` and `Build.BuildId`) and surfaces them on `GET /healthz` and in every JSON log line.
-- Local full-stack observability runs via `docker compose -f ops/docker-compose.yml up --build`, wiring the service to OpenTelemetry Collector (`ops/otel-collector-config.yaml`), Prometheus (`ops/prometheus.yml` + `ops/alerts.yaml`), and Jaeger (`http://localhost:16686`).
+- Every release binary embeds `GIT_SHA` and `BUILD_ID` (from Azure Pipelines `Build.SourceVersion`/`Build.BuildId` or GitHub Actions `github.sha`/`github.run_id`) and surfaces them on `GET /healthz` and in every JSON log line.
+- **OTLP-first telemetry:** Services push OTLP/HTTP traces (`/v1/traces`) and metrics (`/v1/metrics`) periodically (`OTEL_EXPORT_INTERVAL_SECONDS`, default `15`s) and on graceful shutdown to `OTEL_EXPORTER_OTLP_ENDPOINT`. Switching backends (Azure Monitor, Datadog, Honeycomb, Prometheus) requires editing only `exporters:` in `ops/otel-collector-config.yaml` with zero application code changes. `GET /metrics` remains available for lightweight local `curl` triage.
+- Local observability defaults to `docker compose -f ops/docker-compose.yml up --build` (service + OTel Collector + **Aspire Dashboard** at `http://localhost:18888`). Pass `--profile prometheus` to also run Prometheus (scraping `otel-collector:8889` and evaluating `ops/alerts.yaml`) and Jaeger (`http://localhost:16686`).

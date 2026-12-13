@@ -15,6 +15,7 @@ pub struct Config {
     pub max_backoff: Duration,
     pub shutdown_timeout: Duration,
     pub otlp_endpoint: Option<String>,
+    pub otlp_export_interval: Duration,
     pub git_sha: String,
     pub build_id: String,
 }
@@ -49,6 +50,10 @@ impl Config {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            otlp_export_interval: Duration::from_secs(env_parse(
+                "OTEL_EXPORT_INTERVAL_SECONDS",
+                15,
+            )),
             git_sha: env_or("GIT_SHA", option_env!("GIT_SHA").unwrap_or("dev")),
             build_id: env_or("BUILD_ID", option_env!("BUILD_ID").unwrap_or("local")),
         };
@@ -82,6 +87,9 @@ impl Config {
         }
         if self.shutdown_timeout.is_zero() {
             return Err("shutdown_timeout must be > 0".to_string());
+        }
+        if self.otlp_export_interval.is_zero() {
+            return Err("otlp_export_interval must be > 0".to_string());
         }
         Ok(())
     }
@@ -120,6 +128,7 @@ mod tests {
             max_backoff: Duration::from_millis(2000),
             shutdown_timeout: Duration::from_secs(15),
             otlp_endpoint: None,
+            otlp_export_interval: Duration::from_secs(15),
             git_sha: "dev".into(),
             build_id: "local".into(),
         }
@@ -142,6 +151,10 @@ mod tests {
 
         let mut cfg = valid_config();
         cfg.shutdown_timeout = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = valid_config();
+        cfg.otlp_export_interval = Duration::ZERO;
         assert!(cfg.validate().is_err());
     }
 }

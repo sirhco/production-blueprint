@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Vendor-grade engineering-to-operations handoff readiness gate.
-# Validates required files, ADRs, fuzz regression seeds, zero unresolved placeholders,
+# Validates required files, active CI/CD forge(s) (Azure DevOps and/or GitHub Actions),
+# ADRs, fuzz regression seeds, zero unresolved placeholders,
 # ops/alerts.yaml -> docs/RUNBOOK.md#<anchor> resolution, Taskfile.yml / Taskfile.stack.yml
 # uniform target contracts, and (in --strict mode) that all HANDOFF_ACCEPTANCE.md checkboxes are checked.
 
@@ -37,14 +38,11 @@ fail() {
 
 cd "${REPO_ROOT}"
 
-# 1. Verify required core files and ADRs exist
+# 1. Verify required core forge-agnostic files and ADRs exist
 REQUIRED_FILES=(
   "README.md"
   "Taskfile.yml"
-  "azure-pipelines.yml"
   "api/openapi.yaml"
-  ".azuredevops/pull_request_template.md"
-  ".azuredevops/branch-policies.json"
   "docs/ARCHITECTURE.md"
   "docs/DATA_CONTRACTS.md"
   "docs/RUNBOOK.md"
@@ -55,7 +53,6 @@ REQUIRED_FILES=(
   "ops/docker-compose.yml"
   "ops/otel-collector-config.yaml"
   "ops/prometheus.yml"
-  "scripts/apply-azdo-policies.sh"
   "scripts/init-stack.sh"
   "scripts/verify-handoff.sh"
 )
@@ -68,7 +65,58 @@ for f in "${REQUIRED_FILES[@]}"; do
   fi
 done
 if [[ "${MISSING_FILES}" -eq 0 ]]; then
-  pass "All ${#REQUIRED_FILES[@]} required repository, ADR, ops, and AzDO files exist"
+  pass "All ${#REQUIRED_FILES[@]} required core repository, ADR, and ops files exist"
+fi
+
+# 1b. Forge-aware CI/CD & governance verification (requires Azure DevOps, GitHub Actions, or both)
+HAS_AZDO=false
+HAS_GITHUB=false
+JSON_FILES=("ops/dashboard.json")
+
+if [[ -f "azure-pipelines.yml" ]]; then
+  HAS_AZDO=true
+  AZDO_FILES=(
+    ".azuredevops/pull_request_template.md"
+    ".azuredevops/branch-policies.json"
+    "scripts/apply-azdo-policies.sh"
+  )
+  AZDO_MISSING=0
+  for f in "${AZDO_FILES[@]}"; do
+    if [[ ! -f "${f}" ]]; then
+      fail "Missing Azure DevOps governance file: ${f}"
+      AZDO_MISSING=$((AZDO_MISSING + 1))
+    fi
+  done
+  if [[ "${AZDO_MISSING}" -eq 0 ]]; then
+    pass "Azure DevOps CI/CD and branch governance files verified"
+  fi
+  JSON_FILES+=(".azuredevops/branch-policies.json")
+fi
+
+if [[ -f ".github/workflows/ci.yml" ]]; then
+  HAS_GITHUB=true
+  GH_FILES=(
+    ".github/pull_request_template.md"
+    ".github/CODEOWNERS"
+    ".github/dependabot.yml"
+    ".github/ruleset.json"
+    "scripts/apply-gh-rulesets.sh"
+  )
+  GH_MISSING=0
+  for f in "${GH_FILES[@]}"; do
+    if [[ ! -f "${f}" ]]; then
+      fail "Missing GitHub governance file: ${f}"
+      GH_MISSING=$((GH_MISSING + 1))
+    fi
+  done
+  if [[ "${GH_MISSING}" -eq 0 ]]; then
+    pass "GitHub Actions CI/CD and branch ruleset governance files verified"
+  fi
+  JSON_FILES+=(".github/ruleset.json")
+fi
+
+if [[ "${HAS_AZDO}" == "false" && "${HAS_GITHUB}" == "false" ]]; then
+  fail "No CI/CD pipeline found (expected azure-pipelines.yml and/or .github/workflows/ci.yml)"
 fi
 
 # 2. Verify all scripts under scripts/*.sh are executable
@@ -199,8 +247,11 @@ if missing_root:
 stack_files = []
 if pathlib.Path("Taskfile.stack.yml").is_file():
     stack_files.append(pathlib.Path("Taskfile.stack.yml"))
-elif pathlib.Path("stacks").is_dir():
-    stack_files.extend(sorted(pathlib.Path("stacks").glob("*/Taskfile.stack.yml")))
+else:
+    if pathlib.Path("stacks").is_dir():
+        stack_files.extend(sorted(pathlib.Path("stacks").glob("*/Taskfile.stack.yml")))
+    if pathlib.Path("templates/minimal").is_dir():
+        stack_files.extend(sorted(pathlib.Path("templates/minimal").glob("*/Taskfile.stack.yml")))
 
 if not stack_files:
     print("No Taskfile.stack.yml found at root or under stacks/*/", file=sys.stderr)
@@ -221,11 +272,11 @@ else
   fail "Taskfile target contract check failed"
 fi
 
-# 7. Verify JSON configs parse cleanly
-if jq empty ops/dashboard.json .azuredevops/branch-policies.json >/dev/null 2>&1; then
-  pass "ops/dashboard.json and .azuredevops/branch-policies.json are valid JSON"
+# 7. Verify active JSON configs parse cleanly
+if jq empty "${JSON_FILES[@]}" >/dev/null 2>&1; then
+  pass "All active JSON configs (${JSON_FILES[*]}) are valid JSON"
 else
-  fail "JSON syntax validation failed"
+  fail "JSON syntax validation failed for one of: ${JSON_FILES[*]}"
 fi
 
 # 8. In --strict mode, verify all checkboxes in docs/HANDOFF_ACCEPTANCE.md are checked

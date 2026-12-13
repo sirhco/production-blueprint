@@ -12,20 +12,45 @@ processors:
     send_batch_size: 256
 
 exporters:
-  otlp/jaeger:
-    endpoint: jaeger:4317
+  # Default local viewer: OpenTelemetry Aspire Dashboard (traces + metrics + logs in one UI)
+  otlp/aspire:
+    endpoint: aspire-dashboard:18889
     tls:
       insecure: true
+
+  # Optional Prometheus scrape endpoint (used when running `docker compose --profile prometheus`)
   prometheus:
     endpoint: 0.0.0.0:8889
+
+  # Production backend examples (enable the exporter matching your platform; zero app code changes):
+  #
+  # Azure Monitor / Application Insights:
+  # azuremonitor:
+  #   connection_string: "${env:APPLICATIONINSIGHTS_CONNECTION_STRING}"
+  #
+  # Datadog:
+  # datadog:
+  #   api:
+  #     key: "${env:DD_API_KEY}"
+  #     site: "datadoghq.com"
+  #
+  # Generic OTLP SaaS (Honeycomb, Grafana Cloud, New Relic, Dynatrace):
+  # otlphttp/vendor:
+  #   endpoint: "${env:VENDOR_OTLP_ENDPOINT}"
+  #   headers:
+  #     Authorization: "Bearer ${env:VENDOR_OTLP_TOKEN}"
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlp/jaeger]
+      exporters: [otlp/aspire]
     metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [prometheus]
+      exporters: [otlp/aspire, prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlp/aspire]

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestTraceparentParseAndFormat(t *testing.T) {
@@ -82,10 +83,19 @@ func TestMetricsPrometheusOutputAndOTLPExport(t *testing.T) {
 		}
 	}
 
-	var receivedOTLP atomic.Bool
+	var receivedTraces atomic.Bool
+	var receivedMetrics atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/traces" {
-			receivedOTLP.Store(true)
+		switch r.URL.Path {
+		case "/v1/traces":
+			receivedTraces.Store(true)
+		case "/v1/metrics":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+				if _, ok := body["resourceMetrics"]; ok {
+					receivedMetrics.Store(true)
+				}
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -98,8 +108,48 @@ func TestMetricsPrometheusOutputAndOTLPExport(t *testing.T) {
 	if err := tracer.Shutdown(context.Background()); err != nil {
 		t.Fatalf("tracer shutdown failed: %v", err)
 	}
-	if !receivedOTLP.Load() {
+	if err := m.ExportOTLP(context.Background(), "webhook-ingestor", srv.URL); err != nil {
+		t.Fatalf("metrics OTLP export failed: %v", err)
+	}
+	if !receivedTraces.Load() {
 		t.Fatal("expected OTLP/HTTP trace export to /v1/traces")
+	}
+	if !receivedMetrics.Load() {
+		t.Fatal("expected OTLP/HTTP metrics export to /v1/metrics")
+	}
+}
+
+func TestPeriodicExporterFlushesTracesAndMetrics(t *testing.T) {
+	var traceCount atomic.Int32
+	var metricCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/traces":
+			traceCount.Add(1)
+		case "/v1/metrics":
+			metricCount.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tracer := NewTracer("webhook-ingestor", srv.URL)
+	metrics := NewMetrics(16)
+	metrics.IncReceived("accepted")
+	_, end := tracer.StartSpan(context.Background(), "webhook.periodic", nil)
+	end(nil)
+
+	stop := StartPeriodicExporter(context.Background(), 20*time.Millisecond, "webhook-ingestor", srv.URL, tracer, metrics, nil)
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if traceCount.Load() >= 1 && metricCount.Load() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	stop()
+	if traceCount.Load() < 1 || metricCount.Load() < 1 {
+		t.Fatalf("expected periodic OTLP flush for traces (%d) and metrics (%d)", traceCount.Load(), metricCount.Load())
 	}
 }
 

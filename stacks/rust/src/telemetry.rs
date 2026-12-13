@@ -82,7 +82,7 @@ impl Tracer {
             .clone()
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn flush(&self) {
         let Some(endpoint) = self.otlp_endpoint.as_deref() else {
             return;
         };
@@ -126,24 +126,11 @@ impl Tracer {
                 }]
             }]
         });
-        let body = payload.to_string();
-        let host_port = match resolve_otlp_host_port(endpoint) {
-            Ok(hp) => hp,
-            Err(reason) => {
-                warn!(endpoint = %endpoint, reason, "skipping OTLP trace export");
-                return;
-            }
-        };
-        if let Ok(mut stream) = TcpStream::connect(&host_port).await {
-            let req = format!(
-                "POST /v1/traces HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            if stream.write_all(req.as_bytes()).await.is_ok() {
-                let _ = stream.flush().await;
-                let _ = stream.shutdown().await;
-            }
-        }
+        post_otlp_json(endpoint, "/v1/traces", &payload.to_string()).await;
+    }
+
+    pub async fn shutdown(&self) {
+        self.flush().await;
     }
 
     fn record(&self, rec: SpanRecord) {
@@ -161,11 +148,35 @@ impl Tracer {
     }
 }
 
+async fn post_otlp_json(endpoint: &str, path: &str, body: &str) {
+    let host_port = match resolve_otlp_host_port(endpoint) {
+        Ok(hp) => hp,
+        Err(reason) => {
+            warn!(endpoint = %endpoint, path, reason, "skipping OTLP export");
+            return;
+        }
+    };
+    if let Ok(mut stream) = TcpStream::connect(&host_port).await {
+        let req = format!(
+            "POST {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        if stream.write_all(req.as_bytes()).await.is_ok() {
+            let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
+        }
+    }
+}
+
 fn resolve_otlp_host_port(endpoint: &str) -> Result<String, &'static str> {
-    if endpoint.starts_with("https://") {
+    if endpoint.len() >= 8 && endpoint[..8].eq_ignore_ascii_case("https://") {
         return Err("https endpoints require TLS and are skipped by raw TCP exporter");
     }
-    let stripped = endpoint.strip_prefix("http://").unwrap_or(endpoint);
+    let stripped = if endpoint.len() >= 7 && endpoint[..7].eq_ignore_ascii_case("http://") {
+        &endpoint[7..]
+    } else {
+        endpoint
+    };
     let authority = stripped.split('/').next().unwrap_or(stripped).trim();
     if authority.is_empty() {
         return Err("empty OTLP endpoint authority");
@@ -287,6 +298,7 @@ fn is_lower_hex(s: &str, len: usize) -> bool {
 
 #[derive(Debug, Default)]
 struct MetricsInner {
+    started_at_unix_nano: u128,
     received: BTreeMap<String, u64>,
     processed: BTreeMap<String, u64>,
     signature_failures: BTreeMap<String, u64>,
@@ -308,6 +320,7 @@ impl Metrics {
     pub fn new(queue_capacity: usize) -> Self {
         Self {
             inner: Arc::new(Mutex::new(MetricsInner {
+                started_at_unix_nano: now_unix_nanos(),
                 queue_capacity,
                 ..MetricsInner::default()
             })),
@@ -428,6 +441,157 @@ impl Metrics {
         );
         out
     }
+
+    pub fn build_otlp_payload(&self, service_name: &str) -> serde_json::Value {
+        let g = self.inner.lock().expect("metrics lock poisoned");
+        let now_nano = now_unix_nanos().to_string();
+        let start_nano = g.started_at_unix_nano.to_string();
+
+        let mut per_bucket = Vec::with_capacity(DURATION_BUCKETS.len() + 1);
+        let mut prev = 0u64;
+        for &c in &g.bucket_counts {
+            per_bucket.push(c.saturating_sub(prev).to_string());
+            prev = c;
+        }
+        per_bucket.push(g.duration_count.saturating_sub(prev).to_string());
+
+        let metrics = vec![
+            otlp_counter_metric(
+                "webhook_events_received_total",
+                "Inbound webhook requests by status",
+                "status",
+                &g.received,
+                &start_nano,
+                &now_nano,
+            ),
+            otlp_counter_metric(
+                "webhook_events_processed_total",
+                "Webhook worker processing outcomes",
+                "outcome",
+                &g.processed,
+                &start_nano,
+                &now_nano,
+            ),
+            otlp_counter_metric(
+                "webhook_signature_failures_total",
+                "Webhook authentication and replay failures",
+                "reason",
+                &g.signature_failures,
+                &start_nano,
+                &now_nano,
+            ),
+            otlp_counter_metric(
+                "webhook_store_errors_total",
+                "Idempotency store errors by operation",
+                "operation",
+                &g.store_errors,
+                &start_nano,
+                &now_nano,
+            ),
+            otlp_gauge_metric(
+                "webhook_dlq_depth",
+                "Current number of dead-lettered webhook events",
+                g.dlq_depth,
+                &now_nano,
+            ),
+            otlp_gauge_metric(
+                "webhook_worker_queue_depth",
+                "Current number of queued items in worker pool",
+                g.queue_depth,
+                &now_nano,
+            ),
+            otlp_gauge_metric(
+                "webhook_worker_queue_capacity",
+                "Configured bounded worker queue capacity",
+                g.queue_capacity,
+                &now_nano,
+            ),
+            json!({
+                "name": "webhook_processing_duration_seconds",
+                "description": "Webhook event handler duration in seconds",
+                "unit": "s",
+                "histogram": {
+                    "aggregationTemporality": 2,
+                    "dataPoints": [{
+                        "startTimeUnixNano": start_nano,
+                        "timeUnixNano": now_nano,
+                        "count": g.duration_count.to_string(),
+                        "sum": g.duration_sum,
+                        "explicitBounds": DURATION_BUCKETS,
+                        "bucketCounts": per_bucket,
+                    }]
+                }
+            }),
+        ];
+
+        json!({
+            "resourceMetrics": [{
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": service_name}}]
+                },
+                "scopeMetrics": [{
+                    "scope": {"name": "webhook-ingestor"},
+                    "metrics": metrics,
+                }]
+            }]
+        })
+    }
+
+    pub async fn export_otlp(&self, service_name: &str, otlp_endpoint: Option<&str>) {
+        let Some(endpoint) = otlp_endpoint.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        let payload = self.build_otlp_payload(service_name).to_string();
+        post_otlp_json(endpoint, "/v1/metrics", &payload).await;
+    }
+}
+
+fn otlp_counter_metric(
+    name: &str,
+    description: &str,
+    label: &str,
+    values: &BTreeMap<String, u64>,
+    start_nano: &str,
+    now_nano: &str,
+) -> serde_json::Value {
+    let data_points: Vec<_> = values
+        .iter()
+        .map(|(k, v)| {
+            json!({
+                "startTimeUnixNano": start_nano,
+                "timeUnixNano": now_nano,
+                "asInt": v.to_string(),
+                "attributes": [{"key": label, "value": {"stringValue": k}}]
+            })
+        })
+        .collect();
+    json!({
+        "name": name,
+        "description": description,
+        "sum": {
+            "aggregationTemporality": 2,
+            "isMonotonic": true,
+            "dataPoints": data_points,
+        }
+    })
+}
+
+fn otlp_gauge_metric(
+    name: &str,
+    description: &str,
+    value: usize,
+    now_nano: &str,
+) -> serde_json::Value {
+    json!({
+        "name": name,
+        "description": description,
+        "gauge": {
+            "dataPoints": [{
+                "timeUnixNano": now_nano,
+                "asInt": value.to_string(),
+            }]
+        }
+    })
 }
 
 fn write_counter_map(
@@ -471,5 +635,35 @@ mod tests {
             Ok("otel-collector:4318".to_string())
         );
         assert!(resolve_otlp_host_port("https://otel-collector:4318").is_err());
+        assert!(resolve_otlp_host_port("HTTPS://otel-collector:4318").is_err());
+    }
+
+    #[test]
+    fn builds_otlp_metrics_payload_with_non_cumulative_histogram_buckets() {
+        let metrics = Metrics::new(64);
+        metrics.inc_received("accepted");
+        metrics.set_dlq_depth(3);
+        metrics.observe_duration(0.004);
+        metrics.observe_duration(0.020);
+        metrics.observe_duration(9.0);
+
+        let payload = metrics.build_otlp_payload("webhook-ingestor");
+        let items = payload["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .expect("metrics array");
+        assert_eq!(items.len(), 8);
+
+        let hist = items
+            .iter()
+            .find(|m| m["name"] == "webhook_processing_duration_seconds")
+            .expect("histogram metric");
+        let buckets = hist["histogram"]["dataPoints"][0]["bucketCounts"]
+            .as_array()
+            .expect("bucketCounts");
+        assert_eq!(buckets.len(), DURATION_BUCKETS.len() + 1);
+        assert_eq!(buckets[0], "1"); // <= 0.005
+        assert_eq!(buckets[1], "0"); // (0.005, 0.01]
+        assert_eq!(buckets[2], "1"); // (0.01, 0.025]
+        assert_eq!(buckets[DURATION_BUCKETS.len()], "1"); // > 5.0
     }
 }

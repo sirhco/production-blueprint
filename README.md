@@ -1,6 +1,6 @@
 # production-blueprint
 
-Vendor-grade Azure DevOps repository template establishing an engineering-to-operations handoff standard. Designed so an unfamiliar engineering or SRE team can clone the repository, verify invariants, deploy through Azure DevOps, and operate the service at 2:00 AM with zero tribal knowledge.
+Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establishing an engineering-to-operations handoff standard. Designed so an unfamiliar engineering or SRE team can clone the repository, verify invariants, deploy through CI/CD, and operate the service at 2:00 AM with zero tribal knowledge.
 
 ## Repository Architecture
 
@@ -8,21 +8,22 @@ Vendor-grade Azure DevOps repository template establishing an engineering-to-ope
 |---|---|
 | `Taskfile.yml` | Uniform operational interface (`setup`, `fmt`, `lint`, `test:unit`, `test:integration`, `test:race`, `fuzz`, `sec`, `build`, `ci`, `verify-handoff`, `init-stack`) |
 | `api/openapi.yaml` | Versioned OpenAPI 3.1 HTTP/JSON contract for the Webhook & Event Ingestion Engine |
-| `stacks/go/` | Primary reference engine (Go 1.26+, zero third-party runtime dependencies) |
-| `stacks/rust/` | Primary reference engine (Rust 2024, Axum + Tokio) |
+| `stacks/go/` | Primary reference engine (Go 1.26+, pure stdlib, OTLP `/v1/traces` + `/v1/metrics` push + `GET /metrics`) |
+| `stacks/rust/` | Primary reference engine (Rust 2024, Axum + Tokio, OTLP `/v1/traces` + `/v1/metrics` push + `GET /metrics`) |
 | `stacks/dotnet/` | Polyglot stack overlay (.NET 10 / C#) implementing identical `Taskfile.stack.yml` contract |
 | `stacks/python/` | Polyglot stack overlay (Python 3.13+) implementing identical `Taskfile.stack.yml` contract |
 | `stacks/typescript/` | Polyglot stack overlay (TypeScript / Node 24+) implementing identical `Taskfile.stack.yml` contract |
-| `azure-pipelines.yml` | 4-stage Azure Pipelines workflow calling `Taskfile.yml` directly (zero local/CI drift) |
-| `.azuredevops/` | PR review checklist and declarative `main` branch policy configuration |
+| `templates/minimal/` | Stripped-down production service starters (`go`, `rust`) without webhook domain code (`--mode minimal`) |
+| `azure-pipelines.yml` & `.azuredevops/` | 4-stage Azure Pipelines workflow calling `Taskfile.yml`, PR template, and `main` branch policies |
+| `.github/` | 4-stage GitHub Actions workflow calling `Taskfile.yml`, PR template, `CODEOWNERS`, Dependabot, and `main` ruleset |
 | `docs/` | Architecture, data contracts, ADR-0001, symptom-driven Day-2 runbooks, and formal handoff acceptance checklist |
-| `ops/` | Prometheus alerting rules (linked to `docs/RUNBOOK.md`), Grafana dashboard JSON, and local Docker Compose observability stack |
-| `scripts/` | `verify-handoff.sh`, `init-stack.sh`, and `apply-azdo-policies.sh` |
+| `ops/` | OTLP-first Collector config (Azure Monitor / Datadog / OTLP / Prometheus), Aspire Dashboard Compose stack (+ optional `--profile prometheus`), alerts, and Grafana dashboard |
+| `scripts/` | `verify-handoff.sh`, `init-stack.sh`, `apply-azdo-policies.sh`, and `apply-gh-rulesets.sh` |
 
 ## Quick Start
 
 ```bash
-# 1. Verify handoff completeness (docs, anchors, fuzz seeds, Taskfile contracts, zero placeholders)
+# 1. Verify handoff completeness (docs, forge governance, anchors, fuzz seeds, Taskfile contracts, zero placeholders)
 task verify-handoff
 
 # 2. Run the full local CI suite on the default Go primary stack
@@ -33,17 +34,30 @@ STACK=rust task ci
 STACK=python task ci
 STACK=typescript task ci
 
-# 4. Run the local observability stack (webhook-ingestor + OTel Collector + Prometheus + Jaeger)
+# 4. Run the default lightweight OTLP observability stack (service + OTel Collector + Aspire Dashboard at http://localhost:18888)
 docker compose -f ops/docker-compose.yml up --build
+
+# 5. Optional: also launch Prometheus (scraping OTel Collector) + Jaeger
+docker compose -f ops/docker-compose.yml --profile prometheus up --build
 ```
 
-## Promoting a Single Stack (`init-stack`)
+## Promoting a Single Stack, Forge, and Mode (`init-stack`)
 
-When instantiating a production service from this template, promote your chosen language stack to the repository root and remove unused overlays cleanly:
+When instantiating a production service from this template, promote your chosen language stack, optionally select a minimal starter shell (`--mode minimal`), and prune the unused CI/CD forge (`--forge azdo|github`):
 
 ```bash
-task init-stack -- go
+# Full webhook reference engine on Azure DevOps
+task init-stack -- go --forge azdo
+
+# Minimal production service starter (no webhook domain code) on GitHub Actions
+task init-stack -- go --forge github --mode minimal
+
+# Rust 2024 minimal starter on GitHub Actions
+task init-stack -- rust --forge github --mode minimal
+
 # Supported stacks: go | rust | dotnet | python | typescript
+# Supported forges: azdo | github | both (default: both)
+# Supported modes:  reference | minimal (default: reference)
 ```
 
 ## Day-2 Operations & Handoff Gates

@@ -208,8 +208,8 @@ func (t *Tracer) RecordedSpans() []SpanRecord {
 	return out
 }
 
-// Shutdown flushes any pending spans to the configured OTLP/HTTP collector endpoint.
-func (t *Tracer) Shutdown(ctx context.Context) error {
+// Flush exports any pending spans to the configured OTLP/HTTP collector endpoint.
+func (t *Tracer) Flush(ctx context.Context) error {
 	if t.otlpEndpoint == "" {
 		return nil
 	}
@@ -263,16 +263,25 @@ func (t *Tracer) Shutdown(ctx context.Context) error {
 			},
 		},
 	}
+	return postOTLPJSON(ctx, t.httpClient, t.otlpEndpoint+"/v1/traces", payload)
+}
+
+// Shutdown flushes any pending spans to the configured OTLP/HTTP collector endpoint.
+func (t *Tracer) Shutdown(ctx context.Context) error {
+	return t.Flush(ctx)
+}
+
+func postOTLPJSON(ctx context.Context, client *http.Client, url string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.otlpEndpoint+"/v1/traces", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -289,6 +298,8 @@ var durationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5
 // Metrics stores race-safe Prometheus/OpenTelemetry-aligned metrics.
 type Metrics struct {
 	mu             sync.Mutex
+	startedAt      time.Time
+	httpClient     *http.Client
 	received       map[string]uint64
 	processed      map[string]uint64
 	signatureFails map[string]uint64
@@ -304,6 +315,8 @@ type Metrics struct {
 // NewMetrics initializes Metrics with the configured bounded queue capacity.
 func NewMetrics(queueCapacity int) *Metrics {
 	return &Metrics{
+		startedAt:      time.Now().UTC(),
+		httpClient:     &http.Client{Timeout: 3 * time.Second},
 		received:       make(map[string]uint64),
 		processed:      make(map[string]uint64),
 		signatureFails: make(map[string]uint64),
@@ -395,5 +408,164 @@ func writeCounterMap(b *strings.Builder, name, help, label string, values map[st
 	sort.Strings(keys)
 	for _, k := range keys {
 		fmt.Fprintf(b, "%s{%s=%q} %d\n", name, label, k, values[k])
+	}
+}
+
+// BuildOTLPPayload builds a standard OTLP/HTTP v1 metrics JSON payload for all recorded metrics.
+func (m *Metrics) BuildOTLPPayload(serviceName string) map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	nowNano := fmt.Sprintf("%d", time.Now().UTC().UnixNano())
+	startNano := fmt.Sprintf("%d", m.startedAt.UnixNano())
+
+	metricItems := []map[string]any{
+		otlpCounterMetric("webhook_events_received_total", "Inbound webhook requests by status", "status", m.received, startNano, nowNano),
+		otlpCounterMetric("webhook_events_processed_total", "Webhook worker processing outcomes", "outcome", m.processed, startNano, nowNano),
+		otlpCounterMetric("webhook_signature_failures_total", "Webhook authentication and replay failures", "reason", m.signatureFails, startNano, nowNano),
+		otlpCounterMetric("webhook_store_errors_total", "Idempotency store errors by operation", "operation", m.storeErrors, startNano, nowNano),
+		otlpGaugeMetric("webhook_dlq_depth", "Current number of dead-lettered webhook events", m.dlqDepth, nowNano),
+		otlpGaugeMetric("webhook_worker_queue_depth", "Current number of queued items in worker pool", m.queueDepth, nowNano),
+		otlpGaugeMetric("webhook_worker_queue_capacity", "Configured bounded worker queue capacity", m.queueCapacity, nowNano),
+		otlpHistogramMetric("webhook_processing_duration_seconds", "Webhook event handler duration in seconds", durationBuckets, m.bucketCounts, m.durationCount, m.durationSum, startNano, nowNano),
+	}
+
+	return map[string]any{
+		"resourceMetrics": []map[string]any{
+			{
+				"resource": map[string]any{
+					"attributes": []map[string]any{
+						{"key": "service.name", "value": map[string]string{"stringValue": serviceName}},
+					},
+				},
+				"scopeMetrics": []map[string]any{
+					{
+						"scope":   map[string]string{"name": "webhook-ingestor"},
+						"metrics": metricItems,
+					},
+				},
+			},
+		},
+	}
+}
+
+// ExportOTLP pushes the current metric snapshot via OTLP/HTTP JSON (/v1/metrics).
+func (m *Metrics) ExportOTLP(ctx context.Context, serviceName, otlpEndpoint string) error {
+	endpoint := strings.TrimRight(strings.TrimSpace(otlpEndpoint), "/")
+	if endpoint == "" {
+		return nil
+	}
+	return postOTLPJSON(ctx, m.httpClient, endpoint+"/v1/metrics", m.BuildOTLPPayload(serviceName))
+}
+
+// StartPeriodicExporter runs a background loop exporting OTLP traces and metrics on interval.
+func StartPeriodicExporter(
+	ctx context.Context,
+	interval time.Duration,
+	serviceName, otlpEndpoint string,
+	tracer *Tracer,
+	metrics *Metrics,
+	logger *slog.Logger,
+) func() {
+	if strings.TrimSpace(otlpEndpoint) == "" || interval <= 0 {
+		return func() {}
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				flushCtx, flushCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := tracer.Flush(flushCtx); err != nil && logger != nil {
+					logger.Warn("periodic otlp trace export failed", slog.String("error", err.Error()))
+				}
+				if err := metrics.ExportOTLP(flushCtx, serviceName, otlpEndpoint); err != nil && logger != nil {
+					logger.Warn("periodic otlp metrics export failed", slog.String("error", err.Error()))
+				}
+				flushCancel()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func otlpCounterMetric(name, desc, label string, values map[string]uint64, startNano, nowNano string) map[string]any {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	dps := make([]map[string]any, 0, len(keys))
+	for _, k := range keys {
+		dps = append(dps, map[string]any{
+			"startTimeUnixNano": startNano,
+			"timeUnixNano":      nowNano,
+			"asInt":             fmt.Sprintf("%d", values[k]),
+			"attributes": []map[string]any{
+				{"key": label, "value": map[string]string{"stringValue": k}},
+			},
+		})
+	}
+	return map[string]any{
+		"name":        name,
+		"description": desc,
+		"sum": map[string]any{
+			"aggregationTemporality": 2,
+			"isMonotonic":            true,
+			"dataPoints":             dps,
+		},
+	}
+}
+
+func otlpGaugeMetric(name, desc string, value int, nowNano string) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"description": desc,
+		"gauge": map[string]any{
+			"dataPoints": []map[string]any{
+				{
+					"timeUnixNano": nowNano,
+					"asInt":        fmt.Sprintf("%d", value),
+				},
+			},
+		},
+	}
+}
+
+func otlpHistogramMetric(name, desc string, bounds []float64, cumulativeCounts []uint64, totalCount uint64, sum float64, startNano, nowNano string) map[string]any {
+	perBucket := make([]string, len(bounds)+1)
+	var prev uint64
+	for i := range bounds {
+		c := cumulativeCounts[i]
+		perBucket[i] = fmt.Sprintf("%d", c-prev)
+		prev = c
+	}
+	perBucket[len(bounds)] = fmt.Sprintf("%d", totalCount-prev)
+	return map[string]any{
+		"name":        name,
+		"description": desc,
+		"unit":        "s",
+		"histogram": map[string]any{
+			"aggregationTemporality": 2,
+			"dataPoints": []map[string]any{
+				{
+					"startTimeUnixNano": startNano,
+					"timeUnixNano":      nowNano,
+					"count":             fmt.Sprintf("%d", totalCount),
+					"sum":               sum,
+					"explicitBounds":    bounds,
+					"bucketCounts":      perBucket,
+				},
+			},
+		},
 	}
 }

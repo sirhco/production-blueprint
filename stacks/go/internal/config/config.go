@@ -23,6 +23,7 @@ type Config struct {
 	MaxBackoff          time.Duration
 	ShutdownTimeout     time.Duration
 	OTLPEndpoint        string
+	OTLPExportInterval  time.Duration
 	GitSHA              string
 	BuildID             string
 }
@@ -42,6 +43,7 @@ func LoadFromEnv(defaultGitSHA, defaultBuildID string) (Config, error) {
 		MaxBackoff:          time.Duration(envIntOrDefault("WEBHOOK_MAX_BACKOFF_MS", 2000)) * time.Millisecond,
 		ShutdownTimeout:     time.Duration(envIntOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 15)) * time.Second,
 		OTLPEndpoint:        strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
+		OTLPExportInterval:  time.Duration(envIntOrDefault("OTEL_EXPORT_INTERVAL_SECONDS", 15)) * time.Second,
 		GitSHA:              envOrDefault("GIT_SHA", fallback(defaultGitSHA, "dev")),
 		BuildID:             envOrDefault("BUILD_ID", fallback(defaultBuildID, "local")),
 	}
@@ -73,6 +75,9 @@ func (c Config) Validate() error {
 	}
 	if c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("ShutdownTimeout must be > 0, got %v", c.ShutdownTimeout)
+	}
+	if c.OTLPExportInterval <= 0 {
+		return fmt.Errorf("OTLPExportInterval must be > 0, got %v", c.OTLPExportInterval)
 	}
 	return nil
 }

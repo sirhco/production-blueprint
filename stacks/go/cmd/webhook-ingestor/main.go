@@ -64,6 +64,17 @@ func main() {
 	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	stopExporter := telemetry.StartPeriodicExporter(
+		sigCtx,
+		cfg.OTLPExportInterval,
+		cfg.ServiceName,
+		cfg.OTLPEndpoint,
+		tracer,
+		metrics,
+		logger,
+	)
+	defer stopExporter()
+
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("webhook-ingestor listening", slog.String("addr", cfg.ListenAddr))
@@ -86,6 +97,7 @@ func main() {
 	drainCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
+	stopExporter()
 	if err := srv.Shutdown(drainCtx); err != nil {
 		logger.Error("http server shutdown error", slog.String("error", err.Error()))
 	}
@@ -94,6 +106,9 @@ func main() {
 	}
 	if err := tracer.Shutdown(drainCtx); err != nil {
 		logger.Warn("otlp trace flush warning", slog.String("error", err.Error()))
+	}
+	if err := metrics.ExportOTLP(drainCtx, cfg.ServiceName, cfg.OTLPEndpoint); err != nil {
+		logger.Warn("otlp metrics flush warning", slog.String("error", err.Error()))
 	}
 	logger.Info("graceful shutdown complete")
 }

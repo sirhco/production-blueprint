@@ -55,9 +55,30 @@ async fn main() {
         ),
         store,
         pool: pool.clone(),
-        metrics,
+        metrics: metrics.clone(),
         tracer: tracer.clone(),
     };
+
+    let (export_stop_tx, mut export_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let export_handle = cfg.otlp_endpoint.clone().map(|endpoint| {
+        let interval = cfg.otlp_export_interval;
+        let svc = cfg.service_name.clone();
+        let t = tracer.clone();
+        let m = metrics.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        t.flush().await;
+                        m.export_otlp(&svc, Some(&endpoint)).await;
+                    }
+                    _ = &mut export_stop_rx => break,
+                }
+            }
+        })
+    });
 
     let app = build_router(state);
     let listener = TcpListener::bind(&cfg.listen_addr)
@@ -71,8 +92,15 @@ async fn main() {
         .expect("server exited abnormally");
 
     info!("draining bounded worker pool");
+    let _ = export_stop_tx.send(());
+    if let Some(handle) = export_handle {
+        let _ = handle.await;
+    }
     let _ = tokio::time::timeout(cfg.shutdown_timeout, pool.shutdown()).await;
     tracer.shutdown().await;
+    metrics
+        .export_otlp(&cfg.service_name, cfg.otlp_endpoint.as_deref())
+        .await;
     info!("graceful shutdown complete");
 }
 

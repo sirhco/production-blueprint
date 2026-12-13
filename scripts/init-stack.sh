@@ -1,19 +1,71 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Promotes a chosen stack from stacks/<lang>/ to the repository root and removes unused stacks cleanly.
+# Promotes a chosen stack to the repository root, optionally selects a minimal
+# service starter (--mode minimal), and prunes unused stacks/forges cleanly.
+#
 # Usage:
-#   ./scripts/init-stack.sh <go|rust|dotnet|python|typescript>
+#   ./scripts/init-stack.sh <go|rust|dotnet|python|typescript> [--forge azdo|github|both] [--mode reference|minimal]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: $0 <go|rust|dotnet|python|typescript>" >&2
+TARGET_STACK=""
+FORGE="both"
+MODE="reference"
+
+usage() {
+  cat <<'EOF'
+Usage: init-stack.sh <go|rust|dotnet|python|typescript> [--forge azdo|github|both] [--mode reference|minimal]
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --forge)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --forge requires a value (azdo|github|both)." >&2
+        usage
+        exit 1
+      fi
+      FORGE="$2"
+      shift 2
+      ;;
+    --mode)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --mode requires a value (reference|minimal)." >&2
+        usage
+        exit 1
+      fi
+      MODE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Error: Unknown option '$1'." >&2
+      usage
+      exit 1
+      ;;
+    *)
+      if [[ -n "${TARGET_STACK}" ]]; then
+        echo "Error: Unexpected extra argument '$1'." >&2
+        usage
+        exit 1
+      fi
+      TARGET_STACK="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "${TARGET_STACK}" ]]; then
+  usage >&2
   exit 1
 fi
 
-TARGET_STACK="$1"
 case "${TARGET_STACK}" in
   go) MANIFEST_KEY="go.mod" ;;
   rust) MANIFEST_KEY="Cargo.toml" ;;
@@ -26,33 +78,61 @@ case "${TARGET_STACK}" in
     ;;
 esac
 
-STACK_SRC="${REPO_ROOT}/stacks/${TARGET_STACK}"
-if [[ ! -d "${STACK_SRC}" ]]; then
-  echo "Error: Stack directory '${STACK_SRC}' does not exist (has init-stack already been run?)." >&2
-  exit 1
-fi
+case "${FORGE}" in
+  azdo|github|both) ;;
+  *)
+    echo "Error: Unsupported forge '${FORGE}'. Supported values: azdo, github, both." >&2
+    exit 1
+    ;;
+esac
+
+case "${MODE}" in
+  reference|minimal) ;;
+  *)
+    echo "Error: Unsupported mode '${MODE}'. Supported values: reference, minimal." >&2
+    exit 1
+    ;;
+esac
 
 if [[ -f "${REPO_ROOT}/Taskfile.stack.yml" ]]; then
   echo "Error: Repository root already contains Taskfile.stack.yml." >&2
   exit 1
 fi
 
-echo "Promoting stack '${TARGET_STACK}' from stacks/${TARGET_STACK}/ to repository root..."
+if [[ "${MODE}" == "minimal" && -d "${REPO_ROOT}/templates/minimal/${TARGET_STACK}" ]]; then
+  STACK_SRC="${REPO_ROOT}/templates/minimal/${TARGET_STACK}"
+else
+  STACK_SRC="${REPO_ROOT}/stacks/${TARGET_STACK}"
+fi
 
-# Copy all stack files (including dotfiles if any) without overwriting shared root directories
+if [[ ! -d "${STACK_SRC}" ]]; then
+  echo "Error: Source stack directory '${STACK_SRC}' does not exist (has init-stack already been run?)." >&2
+  exit 1
+fi
+
+echo "Promoting stack '${TARGET_STACK}' (mode=${MODE}, forge=${FORGE}) from ${STACK_SRC#"${REPO_ROOT}/"} to repository root..."
+
+# Copy chosen stack files to repo root
 cp -R "${STACK_SRC}/." "${REPO_ROOT}/"
 
-# Remove unused stacks directory cleanly
-rm -rf "${REPO_ROOT}/stacks"
+# Remove unused stacks and templates directories cleanly
+rm -rf "${REPO_ROOT}/stacks" "${REPO_ROOT}/templates"
+
+# Prune unused CI/CD forge if requested
+if [[ "${FORGE}" == "azdo" ]]; then
+  rm -rf "${REPO_ROOT}/.github" "${REPO_ROOT}/scripts/apply-gh-rulesets.sh"
+elif [[ "${FORGE}" == "github" ]]; then
+  rm -rf "${REPO_ROOT}/azure-pipelines.yml" "${REPO_ROOT}/.azuredevops" "${REPO_ROOT}/scripts/apply-azdo-policies.sh"
+fi
 
 # Update ops/docker-compose.yml build context to point at repo root Dockerfile
 if [[ -f "${REPO_ROOT}/ops/docker-compose.yml" ]]; then
   python3 - "${REPO_ROOT}/ops/docker-compose.yml" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-text = p.read_text()
+text = p.read_text(encoding="utf-8")
 text = text.replace("context: ../stacks/go", "context: ..")
-p.write_text(text)
+p.write_text(text, encoding="utf-8")
 PY
 fi
 
@@ -63,11 +143,55 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 stack_name = sys.argv[2]
 manifest_key = sys.argv[3]
-text = p.read_text()
+text = p.read_text(encoding="utf-8")
 text = text.replace("STACK: go", f"STACK: {stack_name}", 1)
 text = text.replace("stacks/go/go.mod | stacks/rust/Cargo.toml", manifest_key)
-p.write_text(text)
+p.write_text(text, encoding="utf-8")
 PY
 fi
 
-echo "Stack '${TARGET_STACK}' promoted cleanly to repository root. Run 'task verify-handoff && task ci' to verify."
+# Update GitHub Actions CI default STACK variable and Dependabot directories
+if [[ -f "${REPO_ROOT}/.github/workflows/ci.yml" ]]; then
+  python3 - "${REPO_ROOT}/.github/workflows/ci.yml" "${TARGET_STACK}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+stack_name = sys.argv[2]
+text = p.read_text(encoding="utf-8")
+text = text.replace("STACK: go", f"STACK: {stack_name}", 1)
+p.write_text(text, encoding="utf-8")
+PY
+fi
+
+if [[ -f "${REPO_ROOT}/.github/dependabot.yml" ]]; then
+  python3 - "${REPO_ROOT}/.github/dependabot.yml" "${TARGET_STACK}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+stack_name = sys.argv[2]
+eco_map = {
+    "go": "gomod",
+    "rust": "cargo",
+    "dotnet": "nuget",
+    "python": "pip",
+    "typescript": "npm",
+}
+eco = eco_map[stack_name]
+content = f"""version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: {eco}
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+"""
+p.write_text(content, encoding="utf-8")
+PY
+fi
+
+echo "Stack '${TARGET_STACK}' (mode=${MODE}, forge=${FORGE}) promoted cleanly. Run 'task verify-handoff && task ci' to verify."
