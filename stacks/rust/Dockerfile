@@ -1,4 +1,4 @@
-FROM rust:1.86-slim AS builder
+FROM rust:1.100-slim AS builder
 WORKDIR /src
 ARG GIT_SHA=dev
 ARG BUILD_ID=local
