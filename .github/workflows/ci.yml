@@ -86,7 +86,7 @@ jobs:
 
       - name: Upload JUnit and Cobertura reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ env.STACK }}-${{ github.run_id }}
           path: |
@@ -164,7 +164,7 @@ jobs:
           syft dir:. -o cyclonedx-json=dist/release/sbom.cdx.json
 
       - name: Publish release binary and CycloneDX SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: webhook-ingestor-${{ env.STACK }}-${{ github.run_id }}
           path: dist/release
