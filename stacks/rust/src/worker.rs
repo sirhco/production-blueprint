@@ -1,6 +1,6 @@
 use crate::idempotency::{EventRecord, MemoryStore, StoreError};
 use crate::telemetry::{Metrics, TraceContext, Tracer};
-use rand::Rng;
+use rand::RngExt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

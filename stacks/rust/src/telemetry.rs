@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::RngExt;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

@@ -71,7 +71,7 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: cargo-${{ runner.os }}-${{ hashFiles('stacks/rust/Cargo.lock', 'Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('stacks/rust/Cargo.lock', 'templates/minimal/rust/Cargo.lock', 'Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Install Taskfile CLI
@@ -85,6 +85,12 @@ jobs:
 
       - name: Run race detector tests
         run: task test:race
+
+      - name: Verify minimal Go template (when in template mode)
+        run: |
+          if [ -d templates/minimal/go ]; then
+            (cd templates/minimal/go && go vet ./... && go test -race ./...)
+          fi
 
       - name: Upload JUnit and Cobertura reports
         if: always()
@@ -122,19 +128,24 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: cargo-${{ runner.os }}-${{ hashFiles('stacks/rust/Cargo.lock', 'Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('stacks/rust/Cargo.lock', 'templates/minimal/rust/Cargo.lock', 'Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Install Taskfile CLI
         run: sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin "v${TASK_VERSION}"
 
-      - name: Verify Rust, Python, and TypeScript stacks (when in template mode)
+      - name: Verify Rust, Python, TypeScript stacks & minimal templates (when in template mode)
         run: |
           if [ -d stacks ]; then
             STACK=rust task lint
             STACK=rust task test:unit
             STACK=rust task test:integration
+            STACK=rust task test:race
             STACK=rust task fuzz
+            STACK=rust task build
+            if [ -d templates/minimal/rust ]; then
+              (cd templates/minimal/rust && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test)
+            fi
             STACK=python task ci
             STACK=typescript task ci
           else

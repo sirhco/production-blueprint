@@ -12,6 +12,14 @@ updates:
     directory: /stacks/rust
     schedule:
       interval: weekly
+    groups:
+      rust-crypto:
+        patterns:
+          - "hmac"
+          - "sha2"
+          - "digest"
+          - "crypto-common"
+          - "block-buffer"
   - package-ecosystem: docker
     directory: /stacks/go
     schedule:
