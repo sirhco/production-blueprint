@@ -11,17 +11,17 @@ This document is the formal transfer gate between the delivering engineering tea
 
 - [ ] Primary service owner assigned in service catalog (`Platform Reliability Team — Service Owner`).
 - [ ] Secondary / escalation engineering team assigned (`Core Integrations Engineering`).
-- [ ] PagerDuty / Opsgenie escalation policy linked to Prometheus Alertmanager routes for all rules in `ops/alerts.yaml`.
+- [ ] PagerDuty / Opsgenie escalation policy linked to cloud alert routes (Azure Monitor / CloudWatch / Datadog / Grafana) for all rules in `ops/alerts.yaml`.
 - [ ] Production alert routing verified end-to-end with a synthetic alert firing to the receiving on-call rotation.
 - [ ] Access to production telemetry dashboards (`ops/dashboard.json` imported in Grafana / Azure Managed Grafana) verified for all receiving SREs.
 
-## 2. Azure DevOps Governance, Permissions & Branch Policies
+## 2. CI/CD Forge Governance, Permissions & Branch Protection
 
-- [ ] Receiving operations security group granted `Project Administrators` / `Build Administrators` on the Azure DevOps project.
+- [ ] Receiving operations security group granted admin/maintainer permissions on the active CI/CD forge (Azure DevOps project and/or GitHub repository).
 - [ ] Vendor / contractor temporary contributor accounts scheduled for offboarding on transfer date.
-- [ ] Branch policies applied to `refs/heads/main` via `./scripts/apply-azdo-policies.sh` using `.azuredevops/branch-policies.json` (build validation, minimum 2 reviewers, all comments resolved, linked work item required).
-- [ ] `azure-pipelines.yml` executed end-to-end across all four stages (`QualityAndLint`, `UnitAndIntegrationTests`, `FuzzAndSecurity`, `PackageAndAttest`) with published JUnit, Cobertura, and CycloneDX SBOM artifacts.
-- [ ] Container registry push/pull managed identities verified without static personal access tokens (PATs).
+- [ ] Branch protection applied to `refs/heads/main` via `./scripts/apply-azdo-policies.sh` (`.azuredevops/branch-policies.json`) and/or `./scripts/apply-gh-rulesets.sh` (`.github/ruleset.json`) enforcing build validation, minimum 2 reviewers, and conversation resolution.
+- [ ] Active CI/CD pipeline (`azure-pipelines.yml` and/or `.github/workflows/ci.yml`) executed end-to-end across all four stages (`QualityAndLint`, `UnitAndIntegrationTests`, `FuzzAndSecurity`, `PackageAndAttest`) with published JUnit, Cobertura, and CycloneDX SBOM artifacts.
+- [ ] Container registry push/pull workload identities verified without static personal access tokens (PATs).
 
 ## 3. Azure Key Vault & Entra ID Secret Inventory
 

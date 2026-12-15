@@ -19,12 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
           cache-dependency-path: |
             stacks/go/go.mod
@@ -50,19 +50,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
           cache-dependency-path: |
             stacks/go/go.mod
             go.mod
 
       - name: Cache Cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/
@@ -86,7 +86,7 @@ jobs:
 
       - name: Upload JUnit and Cobertura reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports-${{ env.STACK }}-${{ github.run_id }}
           path: |
@@ -94,18 +94,63 @@ jobs:
             **/reports/coverage.xml
           if-no-files-found: ignore
 
+  PolyglotStacks:
+    name: Polyglot Stack Matrix Verification
+    needs: QualityAndLint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-${{ runner.os }}-${{ hashFiles('stacks/rust/Cargo.lock', 'Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Install Taskfile CLI
+        run: sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin "v${TASK_VERSION}"
+
+      - name: Verify Rust, Python, and TypeScript stacks (when in template mode)
+        run: |
+          if [ -d stacks ]; then
+            STACK=rust task lint
+            STACK=rust task test:unit
+            STACK=rust task test:integration
+            STACK=rust task fuzz
+            STACK=python task ci
+            STACK=typescript task ci
+          else
+            echo "Single-stack promoted repository; skipping multi-stack matrix."
+          fi
+
   FuzzAndSecurity:
     name: Fuzz Smoke, Vulnerability & Secret Scanning
     needs: UnitAndIntegrationTests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
           cache-dependency-path: |
             stacks/go/go.mod
@@ -129,16 +174,16 @@ jobs:
 
   PackageAndAttest:
     name: Build Artifact & CycloneDX SBOM Attestation
-    needs: FuzzAndSecurity
+    needs: [FuzzAndSecurity, PolyglotStacks]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
           cache-dependency-path: |
             stacks/go/go.mod
@@ -164,7 +209,7 @@ jobs:
           syft dir:. -o cyclonedx-json=dist/release/sbom.cdx.json
 
       - name: Publish release binary and CycloneDX SBOM
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: webhook-ingestor-${{ env.STACK }}-${{ github.run_id }}
           path: dist/release

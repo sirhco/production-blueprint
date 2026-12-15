@@ -2,7 +2,7 @@
 # Install with: mise install (https://mise.jdx.dev)
 
 [tools]
-go = "1.26"
+go = "1.27"
 rust = "1.86"
 python = "3.13"
 node = "24"

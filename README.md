@@ -1,6 +1,9 @@
 # production-blueprint
 
-Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establishing an engineering-to-operations handoff standard. Designed so an unfamiliar engineering or SRE team can clone the repository, verify invariants, deploy through CI/CD, and operate the service at 2:00 AM with zero tribal knowledge.
+[![CI](https://github.com/sirhco/production-blueprint/actions/workflows/ci.yml/badge.svg)](https://github.com/sirhco/production-blueprint/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establishing an engineering-to-operations handoff standard. Designed so an unfamiliar engineering or SRE team—and their AI coding/ops agents—can clone the repository, verify invariants, deploy through CI/CD, and operate the service at 2:00 AM with zero tribal knowledge.
 
 ## Repository Architecture
 
@@ -19,7 +22,7 @@ Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establ
 | `azure-pipelines.yml` & `.azuredevops/` | 4-stage Azure Pipelines workflow calling `Taskfile.yml`, PR template, and `main` branch policies |
 | `.github/` | 4-stage GitHub Actions workflow calling `Taskfile.yml`, PR template, `CODEOWNERS`, Dependabot, and `main` ruleset |
 | `docs/` | Architecture, data contracts, ADR-0001 (idempotency), ADR-0002 (AI service guardrails), symptom-driven Day-2 runbooks, and formal handoff acceptance checklist |
-| `ops/` | OTLP-first Collector config (Azure Monitor / Datadog / OTLP / Prometheus), Aspire Dashboard Compose stack (+ optional `--profile prometheus`), alerts, and Grafana dashboard |
+| `ops/` | OTLP-first Collector config (Azure Monitor / AWS / GCP / Datadog / OTLP), Aspire Dashboard Compose stack, backend-neutral SLO/alert catalog, and operations dashboard JSON |
 | `scripts/` | `verify-handoff.sh`, `init-stack.sh`, `apply-azdo-policies.sh`, and `apply-gh-rulesets.sh` |
 
 ## Quick Start
@@ -36,11 +39,8 @@ STACK=rust task ci
 STACK=python task ci
 STACK=typescript task ci
 
-# 4. Run the default lightweight OTLP observability stack (service + OTel Collector + Aspire Dashboard at http://localhost:18888)
+# 4. Run the lightweight OTLP observability stack (service + OTel Collector + Aspire Dashboard at http://localhost:18888)
 docker compose -f ops/docker-compose.yml up --build
-
-# 5. Optional: also launch Prometheus (scraping OTel Collector) + Jaeger
-docker compose -f ops/docker-compose.yml --profile prometheus up --build
 ```
 
 ## Promoting a Single Stack, Forge, and Mode (`init-stack`)

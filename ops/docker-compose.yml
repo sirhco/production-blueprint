@@ -31,37 +31,13 @@ services:
     ports:
       - "4317:4317"
       - "4318:4318"
-      - "8889:8889"
     depends_on:
       - aspire-dashboard
 
-  # Default lightweight OTLP UI (traces + metrics + structured telemetry at http://localhost:18888)
+  # Single lightweight OTLP UI for traces, metrics, and logs at http://localhost:18888
   aspire-dashboard:
     image: mcr.microsoft.com/dotnet/aspire-dashboard:9.1
     environment:
       DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
     ports:
       - "18888:18888"
-
-  # Optional local Prometheus alert evaluation (run with: docker compose -f ops/docker-compose.yml --profile prometheus up --build)
-  prometheus:
-    profiles: ["prometheus"]
-    image: prom/prometheus:v3.0.1
-    command:
-      - "--config.file=/etc/prometheus/prometheus.yml"
-      - "--web.enable-lifecycle"
-    volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./alerts.yaml:/etc/prometheus/alerts.yaml:ro
-    ports:
-      - "9090:9090"
-    depends_on:
-      - otel-collector
-
-  jaeger:
-    profiles: ["prometheus"]
-    image: jaegertracing/all-in-one:1.63.0
-    environment:
-      COLLECTOR_OTLP_ENABLED: "true"
-    ports:
-      - "16686:16686"

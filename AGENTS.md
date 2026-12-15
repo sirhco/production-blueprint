@@ -29,7 +29,7 @@ Tool versions are pinned in `mise.toml`. Never weaken linters, skip `-race`, ign
 | If you modify... | You must also update in the same PR... |
 |---|---|
 | Any HTTP route, header, status code, or payload schema | `api/openapi.yaml` and `docs/DATA_CONTRACTS.md` |
-| Any Prometheus/OTLP metric name or label | `docs/DATA_CONTRACTS.md`, `ops/alerts.yaml`, `ops/dashboard.json`, and both `stacks/go/` and `stacks/rust/` |
+| Any OTLP metric name or label | `docs/DATA_CONTRACTS.md`, `ops/alerts.yaml`, `ops/dashboard.json`, and both `stacks/go/` and `stacks/rust/` |
 | Any alert in `ops/alerts.yaml` | Matching heading anchor in `docs/RUNBOOK.md` (verified by `task verify-handoff`) |
 | Any parser, signature verifier, or wire decoder | Regression seed under `testdata/fuzz/` and fuzz/unit tests |
 | Any stack's `Taskfile.stack.yml` | Preserve all 10 uniform targets (`setup`, `fmt`, `lint`, `test:unit`, `test:integration`, `test:race`, `fuzz`, `sec`, `build`, `ci`) |

@@ -41,7 +41,7 @@ Upstream Webhook Sender
    stdout JSON logs                         GET /metrics        OTLP/HTTP :4318
  (trace_id, event_id,                     (local triage)     (/v1/traces + /v1/metrics ->
    idempotency_key)                                           OTel Collector -> Aspire /
-                                                              Azure Monitor / Datadog / Prom)
+                                                              Azure Monitor / AWS / GCP / SaaS)
 ```
 
 ## 3. Polyglot Operational Contract
@@ -63,5 +63,9 @@ Use `task init-stack -- <lang> [--forge azdo|github|both] [--mode reference|mini
 ## 4. Build Provenance & OTLP-First Observability
 
 - Every release binary embeds `GIT_SHA` and `BUILD_ID` (from Azure Pipelines `Build.SourceVersion`/`Build.BuildId` or GitHub Actions `github.sha`/`github.run_id`) and surfaces them on `GET /healthz` and in every JSON log line.
-- **OTLP-first telemetry:** Services push OTLP/HTTP traces (`/v1/traces`) and metrics (`/v1/metrics`) periodically (`OTEL_EXPORT_INTERVAL_SECONDS`, default `15`s) and on graceful shutdown to `OTEL_EXPORTER_OTLP_ENDPOINT`. Switching backends (Azure Monitor, Datadog, Honeycomb, Prometheus) requires editing only `exporters:` in `ops/otel-collector-config.yaml` with zero application code changes. `GET /metrics` remains available for lightweight local `curl` triage.
-- Local observability defaults to `docker compose -f ops/docker-compose.yml up --build` (service + OTel Collector + **Aspire Dashboard** at `http://localhost:18888`). Pass `--profile prometheus` to also run Prometheus (scraping `otel-collector:8889` and evaluating `ops/alerts.yaml`) and Jaeger (`http://localhost:16686`).
+- **OTLP-first telemetry:** Services push OTLP/HTTP traces (`/v1/traces`) and metrics (`/v1/metrics`) periodically (`OTEL_EXPORT_INTERVAL_SECONDS`, default `15`s) and on graceful shutdown to `OTEL_EXPORTER_OTLP_ENDPOINT`. Switching backends (Azure Monitor, AWS CloudWatch/X-Ray, Google Cloud Operations, Datadog, Honeycomb, Grafana Cloud) requires editing only `exporters:` in `ops/otel-collector-config.yaml` with zero application code changes. `GET /metrics` remains available for lightweight local `curl` triage without requiring a Prometheus server.
+- **Recommended production Collector topologies:**
+  - **Kubernetes (AKS / EKS / GKE):** Deploy the OTel Collector as a **node-level DaemonSet** (or cloud-managed OTel agent) plus an optional Gateway for centralized tail-sampling and PII redaction — avoiding the per-pod overhead of sidecars.
+  - **Managed PaaS / Serverless (Azure Container Apps, Cloud Run, Lambda):** Point `OTEL_EXPORTER_OTLP_ENDPOINT` at the platform's managed OTLP agent or vendor OTLP/HTTPS endpoint.
+  - **Standalone PaaS with no Collector (App Service / Functions):** Swap only the startup exporter wiring to the cloud provider's OpenTelemetry Distro while keeping standard OTel instrumentation in application code.
+- **Local observability:** `docker compose -f ops/docker-compose.yml up --build` runs 3 containers (`webhook-ingestor` -> `otel-collector` -> **Aspire Dashboard** at `http://localhost:18888`) displaying traces, metrics, and logs in one UI.

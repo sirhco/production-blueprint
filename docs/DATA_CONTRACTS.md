@@ -1,6 +1,6 @@
 # Data Contracts & Canonical Wire Protocols
 
-This document defines the immutable wire contracts shared across all polyglot stacks (`go`, `rust`, `dotnet`, `python`, `typescript`), Prometheus alert rules (`ops/alerts.yaml`), and dashboards (`ops/dashboard.json`). Any change to these contracts must update `api/openapi.yaml` and pass contract tests in the same pull request.
+This document defines the immutable wire contracts shared across all polyglot stacks (`go`, `rust`, `dotnet`, `python`, `typescript`), backend-neutral alert rules (`ops/alerts.yaml`), and dashboards (`ops/dashboard.json`). Any change to these contracts must update `api/openapi.yaml` and pass contract tests in the same pull request.
 
 ## 1. Webhook Authentication & Replay Protection
 
@@ -67,13 +67,15 @@ Every application log entry is emitted as single-line JSON to `stdout` with:
 - `msg` (human-readable event summary)
 - `service` (`webhook-ingestor`)
 - `git_sha` (immutable commit SHA from build metadata)
-- `build_id` (Azure Pipelines `Build.BuildId` or `local`)
+- `build_id` (Azure Pipelines `Build.BuildId`, GitHub Actions `github.run_id`, or `local`)
 - `trace_id` (32-hex W3C trace identifier)
 - `span_id` (16-hex W3C span identifier)
 - `event_id` (empty string outside event scope)
 - `idempotency_key` (empty string outside event scope)
 
-### Prometheus Metric Names
+### OTLP Metrics & Local `/metrics` Exposition
+
+Primary reference services push standard OTLP/HTTP JSON payloads (`/v1/traces` and `/v1/metrics`) to `OTEL_EXPORTER_OTLP_ENDPOINT` every `OTEL_EXPORT_INTERVAL_SECONDS` (default `15`s) and during graceful `SIGTERM`/`SIGINT` drain. The same metric names and labels are also rendered on `GET /metrics` (OpenMetrics/Prometheus text format) for lightweight local `curl` triage:
 
 | Metric | Type | Labels | Purpose |
 |---|---|---|---|

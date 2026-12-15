@@ -13,6 +13,7 @@ pool:
 
 variables:
   STACK: go
+  GO_VERSION: '1.27'
   GOCACHE: $(Pipeline.Workspace)/.cache/go-build
   GOMODCACHE: $(Pipeline.Workspace)/.cache/go-mod
   CARGO_HOME: $(Pipeline.Workspace)/.cache/cargo
@@ -25,6 +26,12 @@ stages:
       - job: LintAndGate
         displayName: Verify Handoff & Run Lint
         steps:
+          - task: GoTool@0
+            displayName: Use Go $(GO_VERSION)
+            condition: eq(variables['STACK'], 'go')
+            inputs:
+              version: '$(GO_VERSION)'
+
           - task: Cache@2
             displayName: Cache build & dependency caches
             inputs:
@@ -55,6 +62,12 @@ stages:
       - job: TestSuite
         displayName: Execute Test Suite & Publish Reports
         steps:
+          - task: GoTool@0
+            displayName: Use Go $(GO_VERSION)
+            condition: eq(variables['STACK'], 'go')
+            inputs:
+              version: '$(GO_VERSION)'
+
           - task: Cache@2
             displayName: Restore build & dependency caches
             inputs:
@@ -98,6 +111,12 @@ stages:
       - job: SecurityAndFuzz
         displayName: Run Fuzzing, Vuln Scan & Gitleaks
         steps:
+          - task: GoTool@0
+            displayName: Use Go $(GO_VERSION)
+            condition: eq(variables['STACK'], 'go')
+            inputs:
+              version: '$(GO_VERSION)'
+
           - task: Cache@2
             displayName: Restore build & dependency caches
             inputs:
@@ -110,6 +129,7 @@ stages:
               set -euo pipefail
               sh -c "$(curl -fsSL https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin "v$(TASK_VERSION)"
               go install golang.org/x/vuln/cmd/govulncheck@latest
+              echo "##vso[task.prependpath]$(go env GOPATH)/bin"
               curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz -C /usr/local/bin gitleaks
             displayName: Install Taskfile, govulncheck, and gitleaks
 
@@ -129,6 +149,12 @@ stages:
       - job: Package
         displayName: Build Immutable Binary & Generate CycloneDX SBOM
         steps:
+          - task: GoTool@0
+            displayName: Use Go $(GO_VERSION)
+            condition: eq(variables['STACK'], 'go')
+            inputs:
+              version: '$(GO_VERSION)'
+
           - task: Cache@2
             displayName: Restore build & dependency caches
             inputs:
@@ -146,7 +172,7 @@ stages:
           - bash: |
               set -euo pipefail
               GIT_SHA="$(Build.SourceVersion)" BUILD_ID="$(Build.BuildId)" task build
-              mkdir -p $(Build.ArtifactStagingDirectory)/release
+              mkdir -p "$(Build.ArtifactStagingDirectory)/release"
               if [ -d "stacks/$(STACK)/bin" ]; then
                 cp -R "stacks/$(STACK)/bin/." "$(Build.ArtifactStagingDirectory)/release/"
               elif [ -d "bin" ]; then

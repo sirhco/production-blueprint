@@ -37,10 +37,13 @@ __pycache__/
 node_modules/
 *.tsbuildinfo
 
-# OS / Editor
+# OS / Editor / Local Agent State
 .DS_Store
 .idea/
 .vscode/
 *.swp
 .env
 .env.local
+.agent-memory/
+.orchestration/
+.worktrees/

@@ -55,7 +55,6 @@ REQUIRED_FILES=(
   "ops/dashboard.json"
   "ops/docker-compose.yml"
   "ops/otel-collector-config.yaml"
-  "ops/prometheus.yml"
   "scripts/init-stack.sh"
   "scripts/verify-handoff.sh"
 )
