@@ -13,7 +13,7 @@ pool:
 
 variables:
   STACK: go
-  GO_VERSION: '1.27'
+  GO_VERSION: '1.27.x'
   GOCACHE: $(Pipeline.Workspace)/.cache/go-build
   GOMODCACHE: $(Pipeline.Workspace)/.cache/go-mod
   CARGO_HOME: $(Pipeline.Workspace)/.cache/cargo
