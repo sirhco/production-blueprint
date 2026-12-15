@@ -5,13 +5,25 @@
 
 Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establishing an engineering-to-operations handoff standard. Designed so an unfamiliar engineering or SRE team—and their AI coding/ops agents—can clone the repository, verify invariants, deploy through CI/CD, and operate the service at 2:00 AM with zero tribal knowledge.
 
+```mermaid
+flowchart LR
+  Sender["Upstream Webhook Sender"] -->|"POST /v1/webhooks/events (HMAC-SHA256 + Timestamp)"| API["HTTP API + Replay Guard"]
+  API -->|"RegisterOrGet (SHA-256 hash)"| Store["Idempotency Store (FSM)"]
+  API -->|"Bounded Queue (503 backpressure + rollback)"| Pool["Bounded Worker Pool (Backoff + Jitter)"]
+  Pool -->|"Exhausted Retries"| DLQ["Dead-Letter Queue (/v1/dlq & /replay)"]
+  Pool -->|"OTLP /v1/traces + /v1/metrics"| Collector["OTel Collector"]
+  Collector -->|"Local Dev"| Aspire["Aspire Dashboard (:18888)"]
+  Collector -->|"Production"| Cloud["Azure Monitor / AWS / GCP / Datadog"]
+```
+
 ## Repository Architecture
 
 | Path | Responsibility |
 |---|---|
 | `Taskfile.yml` | Uniform operational interface (`setup`, `fmt`, `lint`, `test:unit`, `test:integration`, `test:race`, `fuzz`, `sec`, `build`, `ci`, `verify-handoff`, `init-stack`) |
 | `AGENTS.md` & `.agents/skills/` | Cross-agent engineering/ops contract, safe automation boundaries, and shared skills (`incident-triage`, `add-endpoint`, `handoff-audit`) |
-| `mise.toml` | Hermetic toolchain version pins for local laptops, AI agent sandboxes, and CI |
+| `mise.toml` & `.devcontainer/` | Hermetic toolchain version pins and zero-setup VS Code / GitHub Codespaces DevContainer |
+| `SECURITY.md` & `LICENSE` | Vulnerability disclosure policy, remediation SLAs, SLSA provenance releases, and MIT License |
 | `api/openapi.yaml` | Versioned OpenAPI 3.1 HTTP/JSON contract for the Webhook & Event Ingestion Engine |
 | `stacks/go/` | Primary reference engine (Go 1.26+, pure stdlib, OTLP `/v1/traces` + `/v1/metrics` push + `GET /metrics`) |
 | `stacks/rust/` | Primary reference engine (Rust 2024, Axum + Tokio, OTLP `/v1/traces` + `/v1/metrics` push + `GET /metrics`) |
@@ -23,7 +35,7 @@ Vendor-grade polyglot repository template (Azure DevOps + GitHub Actions) establ
 | `.github/` | 4-stage GitHub Actions workflow calling `Taskfile.yml`, PR template, `CODEOWNERS`, Dependabot, and `main` ruleset |
 | `docs/` | Architecture, data contracts, ADR-0001 (idempotency), ADR-0002 (AI service guardrails), symptom-driven Day-2 runbooks, and formal handoff acceptance checklist |
 | `ops/` | OTLP-first Collector config (Azure Monitor / AWS / GCP / Datadog / OTLP), Aspire Dashboard Compose stack, backend-neutral SLO/alert catalog, and operations dashboard JSON |
-| `scripts/` | `verify-handoff.sh`, `init-stack.sh`, `apply-azdo-policies.sh`, and `apply-gh-rulesets.sh` |
+| `scripts/` | `verify-handoff.sh`, `init-stack.sh`, `smoke-test.sh`, `apply-azdo-policies.sh`, and `apply-gh-rulesets.sh` |
 
 ## Quick Start
 
@@ -41,6 +53,9 @@ STACK=typescript task ci
 
 # 4. Run the lightweight OTLP observability stack (service + OTel Collector + Aspire Dashboard at http://localhost:18888)
 docker compose -f ops/docker-compose.yml up --build
+
+# 5. Run the live end-to-end smoke test & DLQ replay drill against a running instance
+task smoke
 ```
 
 ## Promoting a Single Stack, Forge, and Mode (`init-stack`)

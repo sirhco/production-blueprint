@@ -13,7 +13,18 @@
 5. **Graceful termination:** On `SIGTERM` or `SIGINT`, `/readyz` flips to `503 Service Unavailable`, HTTP ingress stops accepting new connections, and in-flight workers drain up to `SHUTDOWN_TIMEOUT_SECONDS` before final OTLP trace/metric flush and exit.
 6. **Zero local/CI drift:** Local developers, `azure-pipelines.yml`, and `.github/workflows/ci.yml` invoke the exact same `Taskfile.yml` targets across every language stack.
 
-## 2. Component Topology
+## 2. Component Topology & State Machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> Received: "Valid signed POST /v1/webhooks/events"
+  Received --> Processing: "Worker claims queued event"
+  Processing --> Succeeded: "Handler returns OK (terminal)"
+  Processing --> Received: "Retryable error (attempts < max)"
+  Processing --> DeadLettered: "Retries exhausted (attempts >= max)"
+  DeadLettered --> Received: "POST /v1/dlq/{key}/replay"
+  Succeeded --> [*]
+```
 
 ```text
 Upstream Webhook Sender

@@ -71,6 +71,11 @@ tasks:
     cmds:
       - ./scripts/verify-handoff.sh {{.CLI_ARGS}}
 
+  smoke:
+    desc: "Run live end-to-end smoke test & DLQ drill against SERVICE_URL (default http://127.0.0.1:8080)"
+    cmds:
+      - ./scripts/smoke-test.sh
+
   init-stack:
     desc: "Promote a stack to repo root and prune unused stacks/forges (usage: task init-stack -- go --forge github --mode minimal)"
     cmds:

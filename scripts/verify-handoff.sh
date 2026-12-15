@@ -42,8 +42,11 @@ cd "${REPO_ROOT}"
 REQUIRED_FILES=(
   "README.md"
   "AGENTS.md"
+  "SECURITY.md"
+  "LICENSE"
   "Taskfile.yml"
   "mise.toml"
+  ".devcontainer/devcontainer.json"
   "api/openapi.yaml"
   "docs/ARCHITECTURE.md"
   "docs/DATA_CONTRACTS.md"
@@ -56,6 +59,7 @@ REQUIRED_FILES=(
   "ops/docker-compose.yml"
   "ops/otel-collector-config.yaml"
   "scripts/init-stack.sh"
+  "scripts/smoke-test.sh"
   "scripts/verify-handoff.sh"
 )
 
@@ -73,7 +77,7 @@ fi
 # 1b. Forge-aware CI/CD & governance verification (requires Azure DevOps, GitHub Actions, or both)
 HAS_AZDO=false
 HAS_GITHUB=false
-JSON_FILES=("ops/dashboard.json")
+JSON_FILES=("ops/dashboard.json" ".devcontainer/devcontainer.json")
 
 if [[ -f "azure-pipelines.yml" ]]; then
   HAS_AZDO=true
@@ -98,6 +102,7 @@ fi
 if [[ -f ".github/workflows/ci.yml" ]]; then
   HAS_GITHUB=true
   GH_FILES=(
+    ".github/workflows/release.yml"
     ".github/copilot-instructions.md"
     ".github/pull_request_template.md"
     ".github/CODEOWNERS"

@@ -150,9 +150,10 @@ p.write_text(text, encoding="utf-8")
 PY
 fi
 
-# Update GitHub Actions CI default STACK variable and Dependabot directories
-if [[ -f "${REPO_ROOT}/.github/workflows/ci.yml" ]]; then
-  python3 - "${REPO_ROOT}/.github/workflows/ci.yml" "${TARGET_STACK}" <<'PY'
+# Update GitHub Actions CI & Release default STACK variable and Dependabot directories
+for wf in "${REPO_ROOT}/.github/workflows/ci.yml" "${REPO_ROOT}/.github/workflows/release.yml"; do
+  if [[ -f "${wf}" ]]; then
+    python3 - "${wf}" "${TARGET_STACK}" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 stack_name = sys.argv[2]
@@ -160,7 +161,8 @@ text = p.read_text(encoding="utf-8")
 text = text.replace("STACK: go", f"STACK: {stack_name}", 1)
 p.write_text(text, encoding="utf-8")
 PY
-fi
+  fi
+done
 
 if [[ -f "${REPO_ROOT}/.github/dependabot.yml" ]]; then
   python3 - "${REPO_ROOT}/.github/dependabot.yml" "${TARGET_STACK}" <<'PY'
